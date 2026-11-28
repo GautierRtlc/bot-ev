@@ -1,0 +1,10 @@
+# secrets (token Telegram)
+.env
+
+# donnees de prod (DB SQLite)
+data/
+
+# python
+__pycache__/
+*.pyc
+*.pyo
