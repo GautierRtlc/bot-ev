@@ -3,6 +3,7 @@ import contextlib
 import gc
 import logging
 import os
+import json
 import sqlite3
 import time
 
@@ -34,6 +35,10 @@ DEFAULT_SETTINGS = {
     # journalises dans probe_log (jamais envoyes) pour mesurer leur CLV. 0 = desactive.
     "probe_books": "Winamax,PMU,Betclic,Unibet",
     "probe_min_ev": "0.5",
+    # [multi-book] 1 = une alerte ANJ SEPAREE meme si Mystake a la meilleure cote sur la meme
+    # selection (la mise est partagee entre les deux alertes) ; 0 = ancien comportement
+    # (un seul book par pari).
+    "multi_book": "1",
 }
 
 
@@ -124,7 +129,7 @@ def init():
             closing_fair REAL, clv REAL,
             clv_missed INTEGER DEFAULT 0, odd_close_book REAL, clv_late INTEGER DEFAULT 0,
             pin_odd REAL, pin_id INTEGER, pin_limit REAL, alt_line INTEGER, tier INTEGER,
-            ckey TEXT UNIQUE
+            ckey TEXT UNIQUE, others TEXT, pin_move REAL
         );
         -- Collecte 'ombre' : cote de l'AUTRE cote d'un marche a 2 issues chez les books
         -- francais, lue au moment d'une alerte Mystake. Le CLV de ce pari se calcule
@@ -264,6 +269,16 @@ def init():
             # pour segmenter le CLV par tier dans les analyses.
             if cols and "tier" not in cols:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN tier INTEGER")
+        # [multi-book] features de detection, journalisees pour mesurer a posteriori leur lien
+        # avec le CLV : others = cotes de la MEME selection chez les autres books (JSON),
+        # pin_move = variation relative (%) de la proba Pinnacle de la selection depuis ~10-20 min
+        # (> 0 : Pinnacle a monte la selection, un book qui n'a pas suivi est « en retard »).
+        for table in ("alert_log", "probe_log"):
+            cols = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+            if cols and "others" not in cols:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN others TEXT")
+            if cols and "pin_move" not in cols:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN pin_move REAL")
 
 
 # ---------- integrite / reconstruction ----------
@@ -678,7 +693,7 @@ def _parse_iso_ts(iso):
         return None
 
 
-def has_bet_for_match(home, away, choice=None, start_iso=None):
+def has_bet_for_match(home, away, choice=None, start_iso=None, book=None):
     """Verifie si ce choix / selection a deja ete pris sur ce match (ouvert ou < 3 jours).
     Le rapprochement du match utilise les noms (fuzzy) ET l'horaire quand les deux
     le connaissent : deux matchs aux noms proches mais a des heures differentes
@@ -699,6 +714,8 @@ def has_bet_for_match(home, away, choice=None, start_iso=None):
             m = r["match"]
             if " vs " not in m:
                 continue
+            if book and r["book"] != book:
+                continue          # [multi-book] on ne compare qu'aux paris pris chez CE book
             h, _, a = m.partition(" vs ")
             sh = _sc.similarity(nh, _sc.norm(h))
             sa = _sc.similarity(na, _sc.norm(a))
@@ -835,8 +852,9 @@ def log_alert(r, shadow=0):
             """INSERT OR IGNORE INTO alert_log(created_at, rencid, choice, sport, match,
                                                league, sel, odd, book, p, ev, start_iso,
                                                pin_odd, pin_id, pin_age_s, pin_unverified,
-                                               odd_scan, book_age_s, alt_line, pin_limit, tier, shadow)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                               odd_scan, book_age_s, alt_line, pin_limit, tier, shadow,
+                                               others, pin_move)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (int(time.time()), r.get("rencid", 0), r.get("choice", ""),
              r.get("sport", ""), r.get("match", "?"), r.get("league", ""),
              sel, r.get("odd", 0), r.get("book", "?"), r.get("p", 0),
@@ -845,7 +863,8 @@ def log_alert(r, shadow=0):
              None if r.get("pin_unverified") is None else int(bool(r["pin_unverified"])),
              r.get("odd_scan"), r.get("book_age_s"),
              None if r.get("alt_line") is None else int(bool(r["alt_line"])),
-             r.get("pin_limit"), r.get("tier"), int(bool(shadow))))
+             r.get("pin_limit"), r.get("tier"), int(bool(shadow)),
+             json.dumps(r["others"]) if r.get("others") else None, r.get("pin_move")))
 
 
 def policy_rows():
@@ -862,14 +881,16 @@ def log_probe(r, ckey):
     with conn() as c:
         cur = c.execute(
             """INSERT OR IGNORE INTO probe_log(created_at, rencid, choice, sport, match, league,
-                   sel, odd, book, p, ev, start_iso, pin_odd, pin_id, pin_limit, alt_line, tier, ckey)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   sel, odd, book, p, ev, start_iso, pin_odd, pin_id, pin_limit, alt_line, tier, ckey,
+                   others, pin_move)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (int(time.time()), 0, r.get("choice", ""), r.get("sport", ""), r.get("match", "?"),
              r.get("league", ""), r.get("sel") or r.get("choice") or "", r.get("odd", 0),
              r.get("book", "?"), r.get("p", 0), r.get("ev", 0), r.get("start", ""),
              r.get("pin_odd"), r.get("pin_id"), r.get("pin_limit"),
              None if r.get("alt_line") is None else int(bool(r["alt_line"])),
-             r.get("tier"), ckey))
+             r.get("tier"), ckey,
+             json.dumps(r["others"]) if r.get("others") else None, r.get("pin_move")))
         return cur.rowcount > 0
 
 
