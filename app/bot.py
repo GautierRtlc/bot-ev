@@ -75,7 +75,7 @@ ALERT_RETRY_COOLDOWN_S = 600
 SETTABLE = {"min_ev", "bankroll", "hours", "interval_min", "sports", "max_odds", "tier1",
             "quiet", "min_surebet", "max_ev", "ou_enabled", "min_liquidity",
             "max_daily_pct", "dd_stop_pct", "policy_mode", "policy_thr", "policy_min_n",
-            "probe_mult", "probe_books", "probe_min_ev"}
+            "probe_mult", "probe_books", "probe_min_ev", "multi_book"}
 
 
 def esc(s):
@@ -791,6 +791,14 @@ async def send_live_alert(r):
                     f"{info['post']:+.1f}% (n={info['n']})</i>")
     except Exception:
         log.exception("policy (alerte envoyee sans filtre)")
+    # [multi-book] meme issue alertee chez 2 books : la mise Kelly est PARTAGEE (sinon l'exposition
+    # a une seule issue doublerait pour un edge inchange)
+    try:
+        if (r.get("split") or 1) > 1 and r.get("stake"):
+            r["stake"] = max(1.0, round(r["stake"] / r["split"] * 2) / 2)
+            note += (f"\n🔀 <i>Même sélection alertée chez {r['split']} books : mise partagée.</i>")
+    except Exception:
+        log.exception("split mise")
     # age reel de la cote book affichee au moment de l'envoi (0 = relue juste
     # avant ; None = non revérifiée, on garde la cote du scan moteur)
     if r.get("book_ts"):
@@ -968,8 +976,9 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # issue du 1N2/ML, autre ligne Over/Under, autre book). Les paris sur
             # un meme match restent autorises tant que la selection differe ;
             # seul le doublon exact d'une selection deja pariee est evite.
-            existing = db.has_bet_for_match(dom, ext, choice=r.get("choice"),
-                                            start_iso=r.get("start"))
+            existing = db.has_bet_for_match(
+                dom, ext, choice=r.get("choice"), start_iso=r.get("start"),
+                book=(r.get("book") if db.get_setting("multi_book") == "1" else None))
             if existing:
                 note = (f"\n\nℹ️ <i>Sélection déjà pariée : #{existing['id']} "
                         f"({esc(existing['sel'])} @ {existing['odd']:.2f} chez "
@@ -1599,6 +1608,9 @@ async def cmd_set(update: Update, context):
             return
     if key == "policy_mode" and value not in {"off", "strict", "explore"}:
         await update.message.reply_text("policy_mode : off | strict | explore")
+        return
+    if key == "multi_book" and value not in {"0", "1"}:
+        await update.message.reply_text("multi_book : 0 ou 1")
         return
     if key == "tier1" and value not in {"0", "1"}:
         await update.message.reply_text("tier1 : 0 ou 1")

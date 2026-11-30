@@ -13,6 +13,7 @@ Tout ce qui est alerte ici a ete LU CHEZ LE BOOK dans le cycle courant.
 
 import logging
 import threading
+import re
 import time
 from datetime import datetime, timezone
 
@@ -23,6 +24,8 @@ log = logging.getLogger("engine")
 
 PIN_REFRESH_S = 120        # probas Pinnacle max 2 min d'age (reactivite)
 MATCH_START_MARGIN = 600   # jamais de matchs commencant dans < 10 min (2700 tennis)
+ANJ_BOOKS = ("Winamax", "PMU", "Betclic", "Unibet")   # books ANJ (hors offshore Mystake)
+PIN_MOVE_MIN_AGE_S = 600   # [multi-book] reference du mouvement Pinnacle : instantane vieux de 10-20 min
 PROBE_MAX_PER_DAY = 400    # [probe-anj] garde-fou de volume (lignes probe_log / jour UTC)
 BOOKS_ACTIVE = ("Winamax", "PMU", "Betclic", "Unibet", "Mystake")   # 5 books en lecture directe
 MAX_PLAUSIBLE_EV = 25.0    # coupe-circuit : EV > 25% est toujours une anomalie (inversion/marche)
@@ -43,6 +46,48 @@ def _choice_fam(choice):
     if s.startswith("ah"):
         return "ah"
     return "main"
+
+
+
+_CHOICE_RE = re.compile(r"^(ou|ah)(-?\d+(?:\.\d+)?)(over|under|home|away)$")
+
+
+def pin_flat(pin):
+    """{choix: proba sans marge Pinnacle} pour toutes les selections comparables d'un match."""
+    out = {c: p for c, p in (pin.get("probs") or {}).items() if p}
+    for pts, pl in (pin.get("ou") or {}).items():
+        for side in ("over", "under"):
+            if pl.get(f"p_{side}"):
+                out[f"ou{pts}{side}"] = pl[f"p_{side}"]
+    for h, pl in (pin.get("ah") or {}).items():
+        for side in ("home", "away"):
+            if pl.get(f"p_{side}"):
+                out[f"ah{h}{side}"] = pl[f"p_{side}"]
+    return out
+
+
+def pick_alerts(g_cands, multi_book=True):
+    """[multi-book] Candidats a alerter pour un groupe de pari : le meilleur book, plus (si
+    multi_book) le meilleur book ANJ s'il est different (ex. Mystake meilleur). -> [(cand, suffix)]"""
+    best = max(g_cands, key=lambda c: c["ev"])
+    picks = [(best, "")]
+    if multi_book and best["book"] not in ANJ_BOOKS:
+        anj = [c for c in g_cands if c["book"] in ANJ_BOOKS]
+        if anj:
+            picks.append((max(anj, key=lambda c: c["ev"]), "|anj"))
+    return picks
+
+
+def choice_odd(markets, choice):
+    """Cote d'un book (dict e['markets']) pour un choix canonique, ou None."""
+    try:
+        m = _CHOICE_RE.match(choice)
+        if m:
+            row = (markets.get(m.group(1)) or {}).get(float(m.group(2)))
+            return (row or {}).get(m.group(3))
+        return (markets.get("main") or {}).get(choice)
+    except Exception:
+        return None
 
 
 class Engine:
@@ -108,6 +153,7 @@ class Engine:
                         except Exception:
                             pass
                 self.pin_games = games
+                self._pin_hist_update(games)
                 scanner.LAST_COUNTS["pin"] = len(games)
             else:
                 # Ne PAS ecraser le dernier jeu valide : un refresh vide (cle
@@ -129,6 +175,41 @@ class Engine:
                         pass
         except Exception:
             log.exception("refresh pinnacle")
+
+    def _pin_hist_update(self, games):
+        """[multi-book] Garde deux instantanes des probas Pinnacle (~10 min d'ecart au moins) pour
+        calculer le mouvement recent d'une selection. Memoire : une proba par selection."""
+        try:
+            now = time.time()
+            cur = getattr(self, "_pin_hist_cur", None)
+            if cur is None or now - cur[0] >= PIN_MOVE_MIN_AGE_S:
+                self._pin_hist_old = cur
+                self._pin_hist_cur = (now, {g["id"]: pin_flat(g) for g in games if g.get("id") is not None})
+        except Exception:
+            log.exception("pin hist")
+
+    def _pin_move(self, pin, choice, p_now):
+        """Variation relative (%) de la proba Pinnacle de la selection depuis l'instantane de
+        reference (None si inconnu). > 0 : Pinnacle a releve la selection."""
+        try:
+            ref = getattr(self, "_pin_hist_old", None) or getattr(self, "_pin_hist_cur", None)
+            if not ref or ref[0] >= time.time() - 60:
+                return None
+            p0 = ref[1].get(pin.get("id"), {}).get(choice)
+            return None if not p0 else round((p_now / p0 - 1) * 100, 3)
+        except Exception:
+            return None
+
+    def _others(self, odds_by_match, mkey, book, choice):
+        """Cotes de la MEME selection chez les autres books lus ce cycle."""
+        out = {}
+        for b, mk in (odds_by_match.get(mkey) or {}).items():
+            if b == book:
+                continue
+            o = choice_odd(mk, choice)
+            if o:
+                out[b] = o
+        return out
 
     def _heartbeat(self, reason):
         """Battement de coeur sur un cycle volontairement courtcircuite.
@@ -290,6 +371,8 @@ class Engine:
             # retention du MEILLEUR book uniquement (pas de doublon de bookmaker)
             import db as _db
             candidates_by_match = {}
+            odds_by_match = {}      # [multi-book] mkey -> {book: markets} (cotes de tous les books)
+            probe_items = []
 
             for book, snap in snaps.items():
                 for e_key, e in snap.items():
@@ -326,7 +409,14 @@ class Engine:
                                                   min_liq=min_liq)
                     if cands:
                         candidates_by_match.setdefault(mkey, []).extend(cands)
-                    self._probe_anj(slug, book, e, pin, mkey, s, min_ev, max_odds, ou_enabled)
+                    odds_by_match.setdefault(mkey, {})[book] = e["markets"]
+                    probe_items.append((slug, book, e, pin, mkey))
+
+            # [probe-anj] journalisation silencieuse, apres lecture de TOUS les books du sport
+            # (pour joindre les cotes des autres books a chaque ligne)
+            self._odds_by_match = odds_by_match
+            for (sl_, bk_, e_, pin_, mk_) in probe_items:
+                self._probe_anj(sl_, bk_, e_, pin_, mk_, s, min_ev, max_odds, ou_enabled)
 
             # Traitement des candidats par match :
             # - Regle : "On ne fait pas le meme pari chez deux books differents"
@@ -345,22 +435,34 @@ class Engine:
 
                 for gkey, g_cands in by_group.items():
                     ckey = f"{mkey}|c:{gkey}"
-                    if ckey in self.alerted or self._cooldown.get(ckey, 0) > time.time():
-                        continue
-                    best = max(g_cands, key=lambda c: c["ev"])
-                    if best["stake"] > self._budget:
-                        continue      # budget d'exposition 24 h epuise
-                    if _db.has_bet_for_match(best["pin"]["home"], best["pin"]["away"],
-                                             choice=best["choice"],
-                                             start_iso=best["pin"].get("start")):
-                        continue
-                    self._budget -= best["stake"]
-                    self._emit(best["slug"], best["book"], best["e"], best["pin"],
-                               mkey, best["market_label"], best["sel"], best["choice"],
-                               best["odd"], best["p"], best["ev"], best["stake"],
-                               pin_odd=best["pin_odd"], gkey=gkey,
-                               alt_line=best.get("alt_line"),
-                               pin_limit=best.get("pin_limit"))
+                    picks = pick_alerts(g_cands, s.get("multi_book", "1") == "1")
+                    ready = []
+                    for cand, suffix in picks:
+                        ck = ckey + suffix
+                        if ck in self.alerted or self._cooldown.get(ck, 0) > time.time():
+                            continue
+                        if _db.has_bet_for_match(cand["pin"]["home"], cand["pin"]["away"],
+                                                 choice=cand["choice"],
+                                                 start_iso=cand["pin"].get("start"),
+                                                 book=(cand["book"] if suffix else None)):
+                            continue
+                        ready.append((cand, suffix))
+                    split = len(ready)          # la mise Kelly est PARTAGEE entre les alertes d'une meme issue
+                    for cand, suffix in ready:
+                        share = cand["stake"] / split if split else cand["stake"]
+                        if cand["stake"] > self._budget:
+                            continue      # budget d'exposition 24 h epuise
+                        self._budget -= share
+                        extra = {"others": self._others(odds_by_match, mkey, cand["book"], cand["choice"]),
+                                 "pin_move": self._pin_move(cand["pin"], cand["choice"], cand["p"]),
+                                 "split": split}
+                        self._emit(cand["slug"], cand["book"], cand["e"], cand["pin"],
+                                   mkey, cand["market_label"], cand["sel"], cand["choice"],
+                                   cand["odd"], cand["p"], cand["ev"], share,
+                                   pin_odd=cand["pin_odd"], gkey=gkey,
+                                   alt_line=cand.get("alt_line"),
+                                   pin_limit=cand.get("pin_limit"),
+                                   suffix=suffix, extra=extra)
 
             # surebets inter-books (cotes reelles, profitant des start_ts enrichis)
             self._check_surebets(slug, snaps, s, now, margin, horizon)
@@ -411,6 +513,8 @@ class Engine:
                 r = self._payload(slug, book, e, pin, c["market_label"], c["sel"], c["choice"],
                                   c["odd"], c["p"], c["ev"], 0.0, c["pin_odd"],
                                   c.get("alt_line"), c.get("pin_limit"))
+                r["others"] = self._others(getattr(self, "_odds_by_match", {}), mkey, book, c["choice"])
+                r["pin_move"] = self._pin_move(pin, c["choice"], c["p"])
                 if _db.log_probe(r, ckey):
                     self._probe_day = (day, self._probe_day[1] + 1)
             if len(getattr(self, "_probe_seen", ())) > 20000:
@@ -419,10 +523,10 @@ class Engine:
             log.exception("probe-anj")
 
     def _emit(self, slug, book, e, pin, mkey, market_label, sel, choice, odd, p, ev, stake,
-              pin_odd=None, gkey=None, alt_line=None, pin_limit=None):
+              pin_odd=None, gkey=None, alt_line=None, pin_limit=None, suffix="", extra=None):
         # dedup par GROUPE de pari (cote over/under entier), pas par ligne exacte :
         # la meilleure ligne peut bouger entre deux cycles sans re-alerte
-        ckey = f"{mkey}|c:{gkey or scanner.choice_group(choice)}"
+        ckey = f"{mkey}|c:{gkey or scanner.choice_group(choice)}{suffix}"
         self.alerted.add(ckey)
         self._cycle_alerts = getattr(self, "_cycle_alerts", 0) + 1
         try:
@@ -438,6 +542,8 @@ class Engine:
         # disparue a la relecture, cote book perimee), le callback la libere.
         # Sans ca le match reste muet a vie, meme si la value revient.
         payload["ckey"] = ckey
+        if extra:
+            payload.update(extra)
         self.on_value(payload)
 
     def release(self, ckey, cooldown=0):
