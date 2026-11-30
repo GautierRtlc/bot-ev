@@ -499,6 +499,15 @@ def compute_stake(p, odd, bankroll, ev_cap=None):
         stake = float(math.floor(raw))
     return stake if stake >= MIN_STAKE else 0.0
 
+def split_stake(stake, n):
+    """[multi-book] Part d'une mise Kelly PARTAGEE entre n alertes sur la meme issue
+    (pas de 0.50, plancher MIN_STAKE). n <= 1 : mise inchangee. Une seule division, ici."""
+    if not stake or n <= 1:
+        return stake
+    import math
+    return max(MIN_STAKE, math.floor(stake / n * 2 + 0.5) / 2)
+
+
 TIME_TOLERANCE = 3600     # ecart max (s) entre coups d'envoi Pinnacle et book
 EV_SUSPECT = 15           # au-dela de cet EV (%), quasi toujours une erreur de matching
 STAKE_CAP_PCT = 0.02      # mise max : 2% du bankroll, meme si Kelly en veut plus

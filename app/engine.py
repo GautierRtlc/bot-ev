@@ -449,8 +449,11 @@ class Engine:
                         ready.append((cand, suffix))
                     split = len(ready)          # la mise Kelly est PARTAGEE entre les alertes d'une meme issue
                     for cand, suffix in ready:
-                        share = cand["stake"] / split if split else cand["stake"]
-                        if cand["stake"] > self._budget:
+                        # la mise PLEINE part dans le payload (le bot la divise UNE seule fois,
+                        # qu'il recalcule la mise via la politique ou non) ; le budget d'exposition
+                        # ne compte que la PART reellement engagee
+                        share = scanner.split_stake(cand["stake"], split)
+                        if share > self._budget:
                             continue      # budget d'exposition 24 h epuise
                         self._budget -= share
                         extra = {"others": self._others(odds_by_match, mkey, cand["book"], cand["choice"]),
@@ -458,7 +461,7 @@ class Engine:
                                  "split": split}
                         self._emit(cand["slug"], cand["book"], cand["e"], cand["pin"],
                                    mkey, cand["market_label"], cand["sel"], cand["choice"],
-                                   cand["odd"], cand["p"], cand["ev"], share,
+                                   cand["odd"], cand["p"], cand["ev"], cand["stake"],
                                    pin_odd=cand["pin_odd"], gkey=gkey,
                                    alt_line=cand.get("alt_line"),
                                    pin_limit=cand.get("pin_limit"),

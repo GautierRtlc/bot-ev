@@ -9,6 +9,9 @@ services:
       # Code monte en lecture seule : un /restart suffit a prendre une correction,
       # plus besoin de reconstruire l'image (les dependances restent dans l'image).
       - ./app:/app:ro
+      # outils d'analyse (lecture seule), hors de /app pour ne pas imbriquer un montage :
+      #   docker compose exec bot-ev python /tools/probe_report.py --db /data/bets.db
+      - ./tools:/tools:ro
     restart: unless-stopped
     env_file: .env
     environment:

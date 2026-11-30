@@ -795,7 +795,7 @@ async def send_live_alert(r):
     # a une seule issue doublerait pour un edge inchange)
     try:
         if (r.get("split") or 1) > 1 and r.get("stake"):
-            r["stake"] = max(1.0, round(r["stake"] / r["split"] * 2) / 2)
+            r["stake"] = scanner.split_stake(r["stake"], r["split"])
             note += (f"\n🔀 <i>Même sélection alertée chez {r['split']} books : mise partagée.</i>")
     except Exception:
         log.exception("split mise")
