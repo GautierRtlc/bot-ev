@@ -30,6 +30,10 @@ DEFAULT_SETTINGS = {
     "max_daily_pct": "10",  # exposition max (% bankroll) engagee sur 24 h ; 0 = illimite
     "dd_stop_pct": "25",    # drawdown (% depuis le pic) au-dela duquel plus aucune alerte ; 0 = off
     "min_surebet": "1.5",   # profit minimal (%) pour alerter un surebet ; 0 = desactive
+    # [probe-anj] collecte silencieuse : candidats des books ANJ entre probe_min_ev et min_ev,
+    # journalises dans probe_log (jamais envoyes) pour mesurer leur CLV. 0 = desactive.
+    "probe_books": "Winamax,PMU,Betclic,Unibet",
+    "probe_min_ev": "0.5",
 }
 
 
@@ -60,6 +64,7 @@ def reset_all():
             DROP TABLE IF EXISTS settings;
             DROP TABLE IF EXISTS alert_log;
             DROP TABLE IF EXISTS fade_log;
+            DROP TABLE IF EXISTS probe_log;
         """)
     init()
 
@@ -106,6 +111,20 @@ def init():
             start_iso TEXT,
             closing_fair REAL,             -- cote juste Pinnacle a la cloture
             clv REAL                       -- (odd / closing_fair - 1) * 100
+        );
+        -- [probe-anj] candidats ANJ sous le seuil d'alerte, mesures (CLV) mais jamais envoyes.
+        -- Meme colonnes utiles que alert_log : clv_loop les traite avec le meme code.
+        CREATE TABLE IF NOT EXISTS probe_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at INTEGER NOT NULL,
+            rencid INTEGER, choice TEXT,
+            sport TEXT, match TEXT, league TEXT, sel TEXT,
+            odd REAL, book TEXT, p REAL, ev REAL,
+            start_iso TEXT,
+            closing_fair REAL, clv REAL,
+            clv_missed INTEGER DEFAULT 0, odd_close_book REAL, clv_late INTEGER DEFAULT 0,
+            pin_odd REAL, pin_id INTEGER, pin_limit REAL, alt_line INTEGER, tier INTEGER,
+            ckey TEXT UNIQUE
         );
         -- Collecte 'ombre' : cote de l'AUTRE cote d'un marche a 2 issues chez les books
         -- francais, lue au moment d'une alerte Mystake. Le CLV de ce pari se calcule
@@ -835,6 +854,23 @@ def policy_rows():
         return [dict(r) for r in c.execute(
             "SELECT book, sport, choice, alt_line, clv FROM alert_log "
             "WHERE clv IS NOT NULL AND COALESCE(clv_late, 0) = 0")]
+
+
+def log_probe(r, ckey):
+    """[probe-anj] Journalise un candidat ANJ sous le seuil. UNIQUE(ckey) : une ligne par
+    (match, groupe de pari, book), meme apres un redemarrage. Retourne True si ecrit."""
+    with conn() as c:
+        cur = c.execute(
+            """INSERT OR IGNORE INTO probe_log(created_at, rencid, choice, sport, match, league,
+                   sel, odd, book, p, ev, start_iso, pin_odd, pin_id, pin_limit, alt_line, tier, ckey)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (int(time.time()), 0, r.get("choice", ""), r.get("sport", ""), r.get("match", "?"),
+             r.get("league", ""), r.get("sel") or r.get("choice") or "", r.get("odd", 0),
+             r.get("book", "?"), r.get("p", 0), r.get("ev", 0), r.get("start", ""),
+             r.get("pin_odd"), r.get("pin_id"), r.get("pin_limit"),
+             None if r.get("alt_line") is None else int(bool(r["alt_line"])),
+             r.get("tier"), ckey))
+        return cur.rowcount > 0
 
 
 def log_fade(r):

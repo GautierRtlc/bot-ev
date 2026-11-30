@@ -75,7 +75,7 @@ ALERT_RETRY_COOLDOWN_S = 600
 SETTABLE = {"min_ev", "bankroll", "hours", "interval_min", "sports", "max_odds", "tier1",
             "quiet", "min_surebet", "max_ev", "ou_enabled", "min_liquidity",
             "max_daily_pct", "dd_stop_pct", "policy_mode", "policy_thr", "policy_min_n",
-            "probe_mult"}
+            "probe_mult", "probe_books", "probe_min_ev"}
 
 
 def esc(s):
@@ -419,11 +419,12 @@ async def _capture_clv(table, b, now_ts):
     closing = await asyncio.to_thread(
         scanner.get_closing_odds, b["sport"],
         *b["match"].split(" vs ", 1), start_ts, b["choice"], b.get("pin_id"))
-    await asyncio.sleep(1.0)
+    await asyncio.sleep(0.3 if table == "probe_log" else 1.0)
     # data secondaire : cote du book lui-meme avant le coup d'envoi
-    # (apres, la ligne passe en live ou est suspendue)
+    # (apres, la ligne passe en live ou est suspendue). [probe-anj] : inutile pour probe_log
+    # (evite une lecture de book par ligne et protege la fenetre de capture des vraies alertes)
     book_odd = None
-    if now_ts <= start_ts and b.get("book"):
+    if now_ts <= start_ts and b.get("book") and table != "probe_log":
         # NB : parentheses obligatoires. `await f()[0]` indexe la coroutine
         # AVANT l'await -> TypeError, qui tuait toute la passe CLV.
         book_odd = (await asyncio.to_thread(
@@ -452,7 +453,7 @@ async def clv_loop(app):
         await asyncio.sleep(90)    # toutes les 90 s pour une capture precise a la cloture
         try:
             now_ts = datetime.now(timezone.utc).timestamp()
-            for table in ("bets", "alert_log"):
+            for table in ("bets", "alert_log", "probe_log"):
                 for b in db.bets_needing_clv(table):
                     # isolation par ligne : un book muet ne doit pas bloquer
                     # la capture des autres paris de la meme passe
@@ -1590,7 +1591,7 @@ async def cmd_set(update: Update, context):
     key, value = args
     if key in {"min_ev", "bankroll", "hours", "interval_min", "max_odds", "max_ev",
                "min_liquidity", "max_daily_pct", "dd_stop_pct", "policy_thr", "policy_min_n",
-               "probe_mult"}:
+               "probe_mult", "probe_min_ev"}:
         try:
             float(value)
         except ValueError:

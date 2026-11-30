@@ -30,3 +30,15 @@ Reglages : `/set policy_mode off|strict|explore`, `policy_thr`, `policy_min_n`, 
 Collecte 'autre cote' (`fade_log`) : pour les alertes Mystake a 2 issues, la cote de l'autre cote chez
 les books francais est journalisee ; `python tools/policy_report.py --fade` en donne le CLV reel.
 Suivi hebdo : `python tools/policy_report.py --db data/bets.db --fade`.
+
+## [probe-anj] Collecte silencieuse des books ANJ
+
+Les books ANJ (Winamax, PMU, Betclic, Unibet) ne produisent presque aucune alerte >= `min_ev`.
+Pour savoir s'ils ont un edge avant d'investir dans quoi que ce soit, le moteur journalise
+(sans rien envoyer) leurs candidats dont l'EV est entre `probe_min_ev` (0.5 %) et `min_ev`,
+dans la table `probe_log`. Leur CLV est capture par la boucle CLV habituelle.
+
+- Reglages : `/set probe_min_ev 0.5` (0 = desactive), `/set probe_books Winamax,PMU,Betclic,Unibet`.
+- Plafond : 400 lignes / jour UTC. Aucun effet sur les alertes, la politique ou les mises.
+- Lecture : `python3 tools/probe_report.py --db data/bets.db` (n >= 300 avant de conclure).
+- Pour annuler : `git log --grep '\[probe-anj\]'` puis `git revert` de ces commits.

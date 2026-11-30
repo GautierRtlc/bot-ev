@@ -23,6 +23,7 @@ log = logging.getLogger("engine")
 
 PIN_REFRESH_S = 120        # probas Pinnacle max 2 min d'age (reactivite)
 MATCH_START_MARGIN = 600   # jamais de matchs commencant dans < 10 min (2700 tennis)
+PROBE_MAX_PER_DAY = 400    # [probe-anj] garde-fou de volume (lignes probe_log / jour UTC)
 BOOKS_ACTIVE = ("Winamax", "PMU", "Betclic", "Unibet", "Mystake")   # 5 books en lecture directe
 MAX_PLAUSIBLE_EV = 25.0    # coupe-circuit : EV > 25% est toujours une anomalie (inversion/marche)
 BOOK_SILENT_S = 900        # book muet depuis 15 min -> message de sante a l'utilisateur
@@ -325,6 +326,7 @@ class Engine:
                                                   min_liq=min_liq)
                     if cands:
                         candidates_by_match.setdefault(mkey, []).extend(cands)
+                    self._probe_anj(slug, book, e, pin, mkey, s, min_ev, max_odds, ou_enabled)
 
             # Traitement des candidats par match :
             # - Regle : "On ne fait pas le meme pari chez deux books differents"
@@ -371,6 +373,48 @@ class Engine:
         # nombre d'alertes emises (les annulations sont dans alert_skipped)
         log.info("cycle ok | %.0fs | pinnacle=%d matchs | candidats=%d",
                  time.time() - t0, len(self.pin_games), self._cycle_alerts)
+
+    def _probe_anj(self, slug, book, e, pin, mkey, s, min_ev, max_odds, ou_enabled):
+        """[probe-anj] Journalise (sans envoyer) les candidats des books ANJ dont l'EV est
+        entre probe_min_ev et min_ev : permet de mesurer leur CLV et de savoir si ces books
+        ont un edge, sans toucher aux alertes. Meilleure ligne par groupe de pari, une fois."""
+        try:
+            probe_min = float(s.get("probe_min_ev", 0) or 0)
+            books_ = {x.strip() for x in str(s.get("probe_books", "")).split(",") if x.strip()}
+            if probe_min <= 0 or book not in books_ or probe_min >= min_ev:
+                return
+            cands = self._find_candidates(slug, book, e, pin, probe_min, 1000.0, max_odds, mkey,
+                                          max_ev=0.0, ou_enabled=ou_enabled, min_liq=0.0)
+            groups = {}
+            for c in cands:
+                if c["ev"] >= min_ev:
+                    continue                      # deja traite par le flux d'alertes normal
+                g = scanner.choice_group(c["choice"])
+                if g not in groups or c["ev"] > groups[g]["ev"]:
+                    groups[g] = c
+            import db as _db
+            day = time.strftime("%Y%m%d", time.gmtime())
+            if getattr(self, "_probe_day", (None, 0))[0] != day:
+                self._probe_day = (day, 0)
+            for g, c in groups.items():
+                if self._probe_day[1] >= PROBE_MAX_PER_DAY:
+                    return
+                ckey = f"{mkey}|c:{g}|{book}"
+                seen = getattr(self, "_probe_seen", None)
+                if seen is None:
+                    seen = self._probe_seen = set()
+                if ckey in seen:
+                    continue
+                seen.add(ckey)
+                r = self._payload(slug, book, e, pin, c["market_label"], c["sel"], c["choice"],
+                                  c["odd"], c["p"], c["ev"], 0.0, c["pin_odd"],
+                                  c.get("alt_line"), c.get("pin_limit"))
+                if _db.log_probe(r, ckey):
+                    self._probe_day = (day, self._probe_day[1] + 1)
+            if len(getattr(self, "_probe_seen", ())) > 20000:
+                self._probe_seen.clear()          # borne memoire ; UNIQUE(ckey) en base protege
+        except Exception:
+            log.exception("probe-anj")
 
     def _emit(self, slug, book, e, pin, mkey, market_label, sel, choice, odd, p, ev, stake,
               pin_odd=None, gkey=None, alt_line=None, pin_limit=None):
