@@ -40,7 +40,7 @@ dans la table `probe_log`. Leur CLV est capture par la boucle CLV habituelle.
 
 - Reglages : `/set probe_min_ev 0.5` (0 = desactive), `/set probe_books Winamax,PMU,Betclic,Unibet`.
 - Plafond : 400 lignes / jour UTC. Aucun effet sur les alertes, la politique ou les mises.
-- Lecture : `python3 tools/probe_report.py --db data/bets.db` (n >= 300 avant de conclure).
+- Lecture : `docker compose exec bot-ev python /tools/probe_report.py --db /data/bets.db` (n >= 300 avant de conclure ; en local : `python3 tools/probe_report.py --db data/bets.db`).
 - Pour annuler : `git log --grep '\[probe-anj\]'` puis `git revert` de ces commits.
 
 ## [multi-book] Une alerte ANJ separee + mesure du « book en retard »
@@ -54,3 +54,5 @@ dans la table `probe_log`. Leur CLV est capture par la boucle CLV habituelle.
   affiche le CLV selon ces deux variables : c'est le test de l'hypothese « le book est en retard
   sur un mouvement Pinnacle ». Aucune decision automatique n'en depend tant que ce n'est pas valide.
 - Annulation : `git log --grep '\[multi-book\]'` puis `git revert`.
+- Docker : le dossier `tools/` est monte sur `/tools` (lecture seule). Apres un `git pull`, un simple
+  `/restart` ne suffit PAS pour ce montage : lancer `docker compose up -d` une fois pour recreer le conteneur.

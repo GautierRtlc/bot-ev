@@ -24,9 +24,17 @@ def main():
     c = sqlite3.connect(f"file:{a.db}?mode=ro", uri=True)
     c.row_factory = sqlite3.Row
     rows = [dict(r) for r in c.execute("SELECT * FROM probe_log")]
+    # une ligne probe deja ALERTEE (meme match + choix + book dans alert_log, live ou ombre) est
+    # exclue : sinon la meme selection serait comptee deux fois
+    try:
+        akeys = {(r[0], r[1], r[2]) for r in c.execute("SELECT match, choice, book FROM alert_log")}
+    except sqlite3.OperationalError:
+        akeys = set()
+    dup = [r for r in rows if (r["match"], r["choice"], r["book"]) in akeys]
+    rows = [r for r in rows if (r["match"], r["choice"], r["book"]) not in akeys]
     done = [r for r in rows if r["clv"] is not None and not r["clv_late"]]
-    print(f"probe_log : {len(rows)} lignes, {len(done)} avec CLV, "
-          f"{sum(1 for r in rows if r['clv_missed'])} abandonnees\n")
+    print(f"probe_log : {len(rows)} lignes propres ({len(dup)} deja alertees, exclues), "
+          f"{len(done)} avec CLV, {sum(1 for r in rows if r['clv_missed'])} abandonnees\n")
 
     def mkt(ch):
         return "ou" if ch.startswith("ou") else "ah" if ch.startswith("ah") else "ml"
@@ -47,7 +55,7 @@ def main():
     try:
         feats += [dict(r, src="alert") for r in c.execute(
             "SELECT book, choice, odd, clv, others, pin_move FROM alert_log WHERE clv IS NOT NULL "
-            "AND COALESCE(clv_late,0)=0 AND COALESCE(shadow,0)=0")]
+            "AND COALESCE(clv_late,0)=0")]
     except sqlite3.OperationalError:
         pass
     import json as _json
@@ -61,7 +69,7 @@ def main():
 
     mv = [r for r in feats if r.get("pin_move") is not None]
     print("\n== Mouvement Pinnacle recent (pin_move = variation % de la proba, ~10-20 min) ==")
-    print(f"   (lignes avec pin_move : {len(mv)} / {len(feats)} ; probe_log + alertes live)")
+    print(f"   (lignes avec pin_move : {len(mv)} / {len(feats)} ; probe_log hors doublons + alertes live et ombre)")
     for lab, f in (("Pinnacle a MONTE la selection (>= +1 %)", lambda r: r["pin_move"] >= 1),
                    ("stable (-1 % a +1 %)", lambda r: -1 < r["pin_move"] < 1),
                    ("Pinnacle a BAISSE la selection (<= -1 %)", lambda r: r["pin_move"] <= -1)):

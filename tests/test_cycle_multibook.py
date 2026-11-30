@@ -62,6 +62,23 @@ class TestCycle(unittest.TestCase):
         _run(e, snaps, pin)
         self.assertEqual(len(got), n)
 
+    def test_payload_carries_full_stake_not_divided(self):
+        """Le moteur envoie la mise PLEINE ; le bot divise une seule fois (split_stake)."""
+        e, got, snaps, pin = _setup("1")
+        _run(e, snaps, pin)
+        for g in got:
+            full = engine.scanner.compute_stake(g["p"], g["odd"], 300.0)
+            self.assertEqual(g["stake"], full)
+            self.assertGreater(full, 0)
+
+    def test_budget_counts_the_real_share(self):
+        """Budget serre : la PART (et non la mise pleine) est testee et debitee."""
+        e, got, snaps, pin = _setup("1")
+        db.set_setting("max_daily_pct", "0.35")       # 300 * 0.35 % = 1.05 EUR de budget
+        _run(e, snaps, pin)
+        # mise pleine 1.5 > 1.05 : l'ancien test refusait les DEUX ; la part (1.0) passe pour la 1re
+        self.assertEqual(len(got), 1)
+
     def test_disabled_gives_only_best_book(self):
         e, got, snaps, pin = _setup("0")
         _run(e, snaps, pin)
