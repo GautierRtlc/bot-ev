@@ -1,0 +1,80 @@
+"""[probe-anj] collecte silencieuse des candidats ANJ sous le seuil d'alerte."""
+import os
+import sqlite3
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
+os.environ["DB_PATH"] = os.path.join(tempfile.mkdtemp(), "t.db")
+
+import db  # noqa: E402
+import engine  # noqa: E402
+
+
+def _eng():
+    e = engine.Engine.__new__(engine.Engine)
+    e.pin_loaded_at = time.time()
+    return e
+
+
+def _pin():
+    return {"id": 7, "home": "Aaa", "away": "Bbb", "league": "L", "start": "2026-12-05T18:00:00Z",
+            "margin": 2.0, "probs": {"1": 0.50, "2": 0.50}, "pin_odds": {"1": 2.0, "2": 2.0}}
+
+
+def _ev(odd1, odd2):
+    return {"home": "Aaa", "away": "Bbb", "markets": {"main": {"1": odd1, "2": odd2}}, "start_ts": None}
+
+
+S = {"probe_min_ev": "0.5", "probe_books": "Winamax,PMU"}
+
+
+class TestProbe(unittest.TestCase):
+    def setUp(self):
+        db.reset_all()
+
+    def rows(self):
+        with db.conn() as c:
+            return [dict(r) for r in c.execute("SELECT * FROM probe_log")]
+
+    def test_logs_between_probe_and_min_ev_only_once(self):
+        e = _eng()
+        for _ in range(3):
+            e._probe_anj("basket", "Winamax", _ev(2.02, 1.9), _pin(), "k", S, 2.0, 12, True)
+        r = self.rows()
+        self.assertEqual(len(r), 1)
+        self.assertEqual(r[0]["choice"], "1")
+        self.assertAlmostEqual(r[0]["ev"], 1.0, places=6)
+
+    def test_ignores_alert_level_and_below_probe(self):
+        e = _eng()
+        e._probe_anj("basket", "Winamax", _ev(2.10, 1.9), _pin(), "k1", S, 2.0, 12, True)   # EV 5 % : alerte normale
+        e._probe_anj("basket", "Winamax", _ev(2.001, 1.9), _pin(), "k2", S, 2.0, 12, True)  # EV 0.05 % : sous le plancher
+        self.assertEqual(self.rows(), [])
+
+    def test_only_configured_books_and_disabled(self):
+        e = _eng()
+        e._probe_anj("basket", "Mystake", _ev(2.02, 1.9), _pin(), "k", S, 2.0, 12, True)
+        e._probe_anj("basket", "Winamax", _ev(2.02, 1.9), _pin(), "k", dict(S, probe_min_ev="0"), 2.0, 12, True)
+        self.assertEqual(self.rows(), [])
+
+    def test_unique_survives_restart(self):
+        _eng()._probe_anj("basket", "PMU", _ev(2.02, 1.9), _pin(), "k", S, 2.0, 12, True)
+        _eng()._probe_anj("basket", "PMU", _ev(2.02, 1.9), _pin(), "k", S, 2.0, 12, True)   # nouvelle instance
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_never_raises(self):
+        _eng()._probe_anj("basket", "PMU", {"bad": 1}, _pin(), "k", S, 2.0, 12, True)
+
+    def test_clv_queue_includes_probe_rows(self):
+        _eng()._probe_anj("basket", "PMU", _ev(2.02, 1.9), _pin(), "k", S, 2.0, 12, True)
+        self.assertEqual(len(db.bets_needing_clv("probe_log")), 1)
+        rid = db.bets_needing_clv("probe_log")[0]["id"]
+        db.set_clv("probe_log", rid, 1.98, 2.02)
+        self.assertAlmostEqual(self.rows()[0]["clv"], (2.02 / 1.98 - 1) * 100, places=6)
+
+
+if __name__ == "__main__":
+    unittest.main()
