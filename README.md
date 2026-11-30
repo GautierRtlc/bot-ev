@@ -42,3 +42,15 @@ dans la table `probe_log`. Leur CLV est capture par la boucle CLV habituelle.
 - Plafond : 400 lignes / jour UTC. Aucun effet sur les alertes, la politique ou les mises.
 - Lecture : `python3 tools/probe_report.py --db data/bets.db` (n >= 300 avant de conclure).
 - Pour annuler : `git log --grep '\[probe-anj\]'` puis `git revert` de ces commits.
+
+## [multi-book] Une alerte ANJ separee + mesure du « book en retard »
+
+- `multi_book=1` (defaut) : si Mystake a la meilleure cote d'une selection, le meilleur book ANJ
+  (>= `min_ev`) alerte AUSSI. La mise Kelly est PARTAGEE entre les alertes d'une meme issue.
+  `/set multi_book 0` restaure l'ancien comportement (un seul book par pari). Le bouton « pari pris »
+  ne refuse plus que le doublon chez le MEME book.
+- Chaque alerte / ligne probe enregistre `others` (cotes de la meme selection chez les autres
+  books) et `pin_move` (variation % de la proba Pinnacle depuis 10-20 min). `tools/probe_report.py`
+  affiche le CLV selon ces deux variables : c'est le test de l'hypothese « le book est en retard
+  sur un mouvement Pinnacle ». Aucune decision automatique n'en depend tant que ce n'est pas valide.
+- Annulation : `git log --grep '\[multi-book\]'` puis `git revert`.

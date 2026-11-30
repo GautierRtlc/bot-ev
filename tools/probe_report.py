@@ -41,6 +41,41 @@ def main():
         print(f"\n-- par {name}")
         for k in sorted({fn(r) for r in done}):
             print(f"  {k:<12}{stat([r['clv'] for r in done if fn(r) == k])}")
+    # --- [multi-book] hypothese « book en retard sur un mouvement » : le CLV depend-il du
+    # mouvement recent de Pinnacle et de l'ecart avec les autres books ?
+    feats = list(done)
+    try:
+        feats += [dict(r, src="alert") for r in c.execute(
+            "SELECT book, choice, odd, clv, others, pin_move FROM alert_log WHERE clv IS NOT NULL "
+            "AND COALESCE(clv_late,0)=0 AND COALESCE(shadow,0)=0")]
+    except sqlite3.OperationalError:
+        pass
+    import json as _json
+
+    def gap(r):
+        try:
+            o = _json.loads(r.get("others") or "{}")
+        except ValueError:
+            return None
+        return (r["odd"] / max(o.values()) - 1) * 100 if o else None
+
+    mv = [r for r in feats if r.get("pin_move") is not None]
+    print("\n== Mouvement Pinnacle recent (pin_move = variation % de la proba, ~10-20 min) ==")
+    print(f"   (lignes avec pin_move : {len(mv)} / {len(feats)} ; probe_log + alertes live)")
+    for lab, f in (("Pinnacle a MONTE la selection (>= +1 %)", lambda r: r["pin_move"] >= 1),
+                   ("stable (-1 % a +1 %)", lambda r: -1 < r["pin_move"] < 1),
+                   ("Pinnacle a BAISSE la selection (<= -1 %)", lambda r: r["pin_move"] <= -1)):
+        print(f"  {lab:<44}{stat([r['clv'] for r in mv if f(r)])}")
+    gp = [r for r in feats if gap(r) is not None]
+    print("\n== Ecart avec les autres books (cote / meilleure autre cote - 1) ==")
+    print(f"   (lignes avec autres books : {len(gp)})")
+    for lab, f in (("au-dessus des autres (> +2 %)", lambda g: g > 2),
+                   ("proche (-2 % a +2 %)", lambda g: -2 <= g <= 2),
+                   ("en dessous (< -2 %)", lambda g: g < -2)):
+        print(f"  {lab:<44}{stat([r['clv'] for r in gp if f(gap(r))])}")
+    both = [r for r in gp if r.get("pin_move") is not None and r["pin_move"] >= 1 and gap(r) > 0]
+    print(f"\n  HYPOTHESE « book en retard » (Pinnacle monte ET book >= autres) : "
+          f"{stat([r['clv'] for r in both])}")
     try:
         al = [dict(r) for r in c.execute(
             "SELECT book, clv FROM alert_log WHERE clv IS NOT NULL AND COALESCE(clv_late,0)=0 "

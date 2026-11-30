@@ -1,0 +1,82 @@
+"""Cycle moteur complet (books et Pinnacle factices) : alerte Mystake + alerte ANJ separee."""
+import os
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
+os.environ["DB_PATH"] = os.path.join(tempfile.mkdtemp(), "t.db")
+
+import db  # noqa: E402
+import engine  # noqa: E402
+
+
+def _setup(multi="1"):
+    db.reset_all()
+    db.set_setting("sports", "basket")
+    db.set_setting("multi_book", multi)
+    db.set_setting("min_ev", "2.0")
+    start = datetime.now(timezone.utc) + timedelta(hours=5)
+    iso = start.strftime("%Y-%m-%dT%H:%M:%SZ")
+    pin = {"id": 7, "home": "Aaa", "away": "Bbb", "nhome": "aaa", "naway": "bbb", "league": "L",
+           "start": iso, "margin": 2.0, "probs": {"1": 0.50, "2": 0.50},
+           "pin_odds": {"1": 2.0, "2": 2.0}, "ou": {}, "ah": {}}
+    snaps = {
+        "Mystake": {"k": {"home": "Aaa", "away": "Bbb", "start_ts": start.timestamp(),
+                          "markets": {"main": {"1": 2.10, "2": 1.80}}}},      # EV +5 %
+        "Winamax": {"k": {"home": "Aaa", "away": "Bbb", "start_ts": start.timestamp(),
+                          "markets": {"main": {"1": 2.07, "2": 1.80}}}},      # EV +3.5 %
+    }
+    got = []
+    e = engine.Engine(on_value=got.append, get_settings=db.all_settings)
+    e.pin_games = [pin]
+    e.pin_loaded_at = time.time()
+    return e, got, snaps, pin
+
+
+def _run(e, snaps, pin):
+    def read(book, slug, force=False):
+        return snaps.get(book, {})
+    with mock.patch.object(engine.books, "read_book", side_effect=read), \
+            mock.patch.object(engine.scanner, "match_pinnacle", return_value=(pin, 100)), \
+            mock.patch.object(engine, "BOOKS_ACTIVE", ("Winamax", "Mystake")):
+        e._run_cycle()
+
+
+class TestCycle(unittest.TestCase):
+    def test_two_alerts_with_shared_stake_and_features(self):
+        e, got, snaps, pin = _setup("1")
+        _run(e, snaps, pin)
+        by = {g["book"]: g for g in got}
+        self.assertEqual(set(by), {"Mystake", "Winamax"})
+        for g in got:
+            self.assertEqual(g["split"], 2)
+        self.assertEqual(by["Winamax"]["others"], {"Mystake": 2.10})
+        self.assertEqual(by["Mystake"]["others"], {"Winamax": 2.07})
+        self.assertNotEqual(by["Winamax"]["ckey"], by["Mystake"]["ckey"])
+        # pas de re-alerte au cycle suivant
+        n = len(got)
+        _run(e, snaps, pin)
+        self.assertEqual(len(got), n)
+
+    def test_disabled_gives_only_best_book(self):
+        e, got, snaps, pin = _setup("0")
+        _run(e, snaps, pin)
+        self.assertEqual([g["book"] for g in got], ["Mystake"])
+        self.assertEqual(got[0]["split"], 1)
+
+    def test_probe_rows_carry_others(self):
+        e, got, snaps, pin = _setup("1")
+        db.set_setting("probe_min_ev", "0.5")
+        _run(e, snaps, pin)
+        with db.conn() as c:
+            rows = [dict(r) for r in c.execute("SELECT book, others FROM probe_log")]
+        self.assertEqual([r["book"] for r in rows], ["Winamax"])
+        self.assertIn("Mystake", rows[0]["others"])
+
+
+if __name__ == "__main__":
+    unittest.main()
