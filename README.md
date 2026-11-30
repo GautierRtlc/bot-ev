@@ -35,7 +35,7 @@ Suivi hebdo : `python tools/policy_report.py --db data/bets.db --fade`.
 
 Les books ANJ (Winamax, PMU, Betclic, Unibet) ne produisent presque aucune alerte >= `min_ev`.
 Pour savoir s'ils ont un edge avant d'investir dans quoi que ce soit, le moteur journalise
-(sans rien envoyer) leurs candidats dont l'EV est entre `probe_min_ev` (0.5 %) et `min_ev`,
+(sans rien envoyer) leurs candidats dont l'EV est >= `probe_min_ev` (0.5 %) -- y compris au niveau alerte, car le flux d'alertes ne garde que le meilleur book par pari (Mystake) --
 dans la table `probe_log`. Leur CLV est capture par la boucle CLV habituelle.
 
 - Reglages : `/set probe_min_ev 0.5` (0 = desactive), `/set probe_books Winamax,PMU,Betclic,Unibet`.

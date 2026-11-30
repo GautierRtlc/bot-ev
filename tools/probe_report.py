@@ -32,7 +32,8 @@ def main():
         return "ou" if ch.startswith("ou") else "ah" if ch.startswith("ah") else "ml"
     groups = {
         "book": lambda r: r["book"], "sport": lambda r: r["sport"], "marche": lambda r: mkt(r["choice"]),
-        "tranche EV": lambda r: ("0.5-1" if r["ev"] < 1 else "1-1.5" if r["ev"] < 1.5 else "1.5-2"),
+        "tranche EV": lambda r: ("0.5-1" if r["ev"] < 1 else "1-1.5" if r["ev"] < 1.5 else
+                                 "1.5-2" if r["ev"] < 2 else ">=2 (niveau alerte)"),
         "ligne alt": lambda r: "alt" if r["alt_line"] else "principale",
     }
     print("TOUS", stat([r["clv"] for r in done]))

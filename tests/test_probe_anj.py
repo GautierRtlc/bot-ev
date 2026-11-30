@@ -48,11 +48,15 @@ class TestProbe(unittest.TestCase):
         self.assertEqual(r[0]["choice"], "1")
         self.assertAlmostEqual(r[0]["ev"], 1.0, places=6)
 
-    def test_ignores_alert_level_and_below_probe(self):
+    def test_keeps_alert_level_candidates_but_not_below_floor(self):
         e = _eng()
-        e._probe_anj("basket", "Winamax", _ev(2.10, 1.9), _pin(), "k1", S, 2.0, 12, True)   # EV 5 % : alerte normale
-        e._probe_anj("basket", "Winamax", _ev(2.001, 1.9), _pin(), "k2", S, 2.0, 12, True)  # EV 0.05 % : sous le plancher
-        self.assertEqual(self.rows(), [])
+        # EV 5 % (>= min_ev) : journalise aussi, car le flux d'alertes peut l'ecarter au profit de Mystake
+        e._probe_anj("basket", "Winamax", _ev(2.10, 1.9), _pin(), "k1", S, 2.0, 12, True)
+        # EV 0.05 % : sous le plancher probe_min_ev
+        e._probe_anj("basket", "Winamax", _ev(2.001, 1.9), _pin(), "k2", S, 2.0, 12, True)
+        r = self.rows()
+        self.assertEqual(len(r), 1)
+        self.assertAlmostEqual(r[0]["ev"], 5.0, places=6)
 
     def test_only_configured_books_and_disabled(self):
         e = _eng()

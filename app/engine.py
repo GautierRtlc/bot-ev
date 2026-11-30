@@ -381,14 +381,16 @@ class Engine:
         try:
             probe_min = float(s.get("probe_min_ev", 0) or 0)
             books_ = {x.strip() for x in str(s.get("probe_books", "")).split(",") if x.strip()}
-            if probe_min <= 0 or book not in books_ or probe_min >= min_ev:
+            if probe_min <= 0 or book not in books_:
                 return
             cands = self._find_candidates(slug, book, e, pin, probe_min, 1000.0, max_odds, mkey,
                                           max_ev=0.0, ou_enabled=ou_enabled, min_liq=0.0)
             groups = {}
             for c in cands:
-                if c["ev"] >= min_ev:
-                    continue                      # deja traite par le flux d'alertes normal
+                # NB : on garde AUSSI les candidats >= min_ev. Le flux d'alertes ne retient que le
+                # MEILLEUR book par pari (Mystake gagne presque toujours) : un candidat ANJ a
+                # 2.5 % est donc ecarte si Mystake affiche 4 %. Sans les journaliser ici, on ne
+                # saurait jamais combien d'alertes ANJ sont ainsi masquees.
                 g = scanner.choice_group(c["choice"])
                 if g not in groups or c["ev"] > groups[g]["ev"]:
                     groups[g] = c
