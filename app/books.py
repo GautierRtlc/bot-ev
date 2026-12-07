@@ -43,8 +43,8 @@ WINA_TTL = 25             # un snapshot reste valide 25 s (aligne sur le cycle)
 # Cache des pages match enrichies (OU+AH) : mid -> {"ts": float, "ou": dict, "ah": dict}
 _wina_match_cache: dict = {}
 WINA_MATCH_TTL = 60       # cotes OU/AH par match : valides 60 s
-# Par cycle, on enrichit au plus N matchs pour eviter le ban (1 req/match)
-WINA_ENRICH_MAX = 35
+# Par cycle, on enrichit au plus N matchs pre-match pour eviter le ban (1 req/match)
+WINA_ENRICH_MAX = 50
 
 # Age maximal d'un cache de secours servi apres un ECHEC de lecture (reseau,
 # anti-bot, page cassee). Au-dela, le lecteur leve BookUnavailable : mieux vaut
@@ -256,7 +256,8 @@ def read_winamax(sport_slug, force=False):
         }
         if ou is None:
             start = m.get("matchStart") or now_ts + 999999
-            to_enrich.append((start, mid_i))
+            if start >= now_ts + 300:     # ne pas gaspiller le quota sur des matchs live/imminents
+                to_enrich.append((start, mid_i))
     # Enrichissement parallele des matchs les plus proches (plafond anti-ban)
     to_enrich.sort()
     to_fetch = [mid for _, mid in to_enrich[:WINA_ENRICH_MAX]]
@@ -311,7 +312,12 @@ def _pmu_slug(name):
 
 
 # arbre Kambi : group ids par sport (pour decouvrir les pays et leurs eventCount)
-KAMBI_GROUP_IDS = {"foot": 1000093190}
+KAMBI_GROUP_IDS = {
+    "foot": 1000093190,
+    "basket": 1000093204,
+    "foot-us": 1000093199,
+    "tennis": 1000093193,
+}
 _kambi_countries = {}      # sport -> [(termKey, eventCount)], rafraichi toutes les 30 min
 _kambi_countries_ts = {}
 
@@ -408,8 +414,10 @@ def read_pmu(sport_slug, force=False):
             continue
         market = {}
         ou_lines = {}   # pts -> {"over": odd, "under": odd}
+        ah_lines = {}   # hcap -> {"home": odd, "away": odd}
         for bo in item.get("betOffers") or []:
             bt_id = (bo.get("betOfferType") or {}).get("id")
+            crit = ((bo.get("criterion") or {}).get("label") or "").lower()
             if bt_id == 2 and not market:   # 2 = Match (1N2/12)
                 for o in bo.get("outcomes") or []:
                     odds = o.get("odds")
@@ -425,7 +433,7 @@ def read_pmu(sport_slug, force=False):
                         market["0"] = odds / 1000
                     elif otype == "OT_TWO" or (otype is None and lbl == "2"):
                         market["2"] = odds / 1000
-            elif bt_id == 6:                # 6 = Over/Under (line en milliemes : 2500 = 2.5)
+            elif bt_id == 6 and not any(x in crit for x in ("mi-temps", "quart", "set", "intervalle")):
                 over = under = pts = None
                 for o in bo.get("outcomes") or []:
                     if o.get("odds") is None or o.get("status") != "OPEN":
@@ -439,8 +447,20 @@ def read_pmu(sport_slug, force=False):
                         over = o["odds"] / 1000
                     elif lbl.startswith("moins") or lbl.startswith("under"):
                         under = o["odds"] / 1000
-                if over and under and pts and (pts * 2) % 2 == 1:   # demi-lignes only
+                if over and under and pts and abs(pts * 2) % 2 == 1:   # demi-lignes only
                     ou_lines[pts] = {"over": over, "under": under}
+            elif bt_id == 1 and not any(x in crit for x in ("mi-temps", "quart", "set")):
+                # 1 = Handicap 2-voies (basket / foot-us : Prol. inc.)
+                outs = bo.get("outcomes") or []
+                if len(outs) == 2:
+                    o1 = next((o for o in outs if o.get("type") == "OT_ONE" and o.get("status") == "OPEN"), None)
+                    o2 = next((o for o in outs if o.get("type") == "OT_TWO" and o.get("status") == "OPEN"), None)
+                    if (o1 and o2 and o1.get("odds") and o2.get("odds")
+                            and o1.get("line") is not None and o2.get("line") is not None
+                            and o1["line"] == -o2["line"]):
+                        hcap = o1["line"] / 1000
+                        if abs(hcap * 2) % 2 == 1:
+                            ah_lines[hcap] = {"home": o1["odds"] / 1000, "away": o2["odds"] / 1000}
         if not market:
             continue
         # coherence de structure : nb d'issues du book = nb d'issues Pinnacle
@@ -448,8 +468,8 @@ def read_pmu(sport_slug, force=False):
         if has_draw != draw_expected:
             continue
         try:
-            start_ts = time.mktime(time.strptime(e.get("start", "")[:19], "%Y-%m-%dT%H:%M:%S")) \
-                - time.timezone
+            from datetime import datetime as _dt
+            start_ts = _dt.fromisoformat(e.get("start", "")[:19] + "+00:00").timestamp()
         except (ValueError, TypeError):
             start_ts = None
         path = e.get("path") or []
@@ -462,6 +482,8 @@ def read_pmu(sport_slug, force=False):
         markets = {"main": market}
         if ou_lines:
             markets["ou"] = ou_lines
+        if ah_lines:
+            markets["ah"] = ah_lines
         snap[int(e["id"])] = {
             "home": home, "away": away,
             "nhome": scanner.norm(home), "naway": scanner.norm(away),
@@ -471,7 +493,9 @@ def read_pmu(sport_slug, force=False):
     with _pmu_lock:
         _pmu_cache[sport_slug] = {"ts": time.time(), "snap": snap}
     n_ou = sum(1 for v in snap.values() if v["markets"].get("ou"))
-    log.info("pmu %s : %d matchs lus en direct (%d avec O/U)", sport_slug, len(snap), n_ou)
+    n_ah = sum(1 for v in snap.values() if v["markets"].get("ah"))
+    log.info("pmu %s : %d matchs lus en direct (%d avec O/U, %d avec AH)",
+             sport_slug, len(snap), n_ou, n_ah)
     return snap
 
 
@@ -481,7 +505,7 @@ BETCLIC_SECTIONS = {
     "basket": "basketball-sbasketball", "hockey": "hockey-sur-glace-sice-hockey",
     "foot-us": "football-americain-samerican-football", "volley": "volleyball-svolleyball",
     "hand": "handball-shandball", "baseball": "baseball-sbaseball",
-    "mma": "boxe-mma-sboxing-mma", "boxe": "boxe-mma-sboxing-mma",
+    "mma": "mma-smartial", "boxe": "boxe-sboxing",
     "rugby": "rugby-a-xv-srugby-union",
 }
 BETCLIC_UA = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
@@ -491,8 +515,8 @@ _betclic_lock = threading.Lock()
 BETCLIC_TTL = 45
 _betclic_match_cache = {}
 BETCLIC_MATCH_TTL = 60
-BETCLIC_ENRICH_MAX = 20
-BETCLIC_MAX_COMPS = 15
+BETCLIC_ENRICH_MAX = 30
+BETCLIC_MAX_COMPS = 20
 
 
 def _betclic_parse_page(html, section):
@@ -658,7 +682,9 @@ def read_betclic(sport_slug, force=False):
                 if cm["ou"]:
                     e["markets"]["ou"] = cm["ou"]
             else:
-                to_enrich.append((e.get("start_ts") or now_ts + 999999, mid, e["url"]))
+                st = e.get("start_ts") or now_ts + 999999
+                if st >= now_ts + 300:
+                    to_enrich.append((st, mid, e["url"]))
         to_enrich.sort()
         if to_enrich[:BETCLIC_ENRICH_MAX]:
             with ThreadPoolExecutor(max_workers=4, thread_name_prefix="betclic_ou") as ex:

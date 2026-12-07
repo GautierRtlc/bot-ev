@@ -67,6 +67,24 @@ class TestSquadTier(unittest.TestCase):
         self.assertEqual(t("Lyon U19"), "youth")
         self.assertEqual(t("Barcelona"), "")
         self.assertEqual(t("Paris Saint-Germain"), "")
+        self.assertEqual(t("Morocco W. U20"), "fem+youth")
+        self.assertNotEqual(t("Morocco W. U20"), t("Mali U20"))
+
+
+class TestNormTennisAndQuote(unittest.TestCase):
+    def test_doubles_normalized_consistently(self):
+        a = scanner.norm_tennis("Kulambayeva Z / Strakhova V")
+        b = scanner.norm_tennis("Strakhova, Viktoriya / Kulambayeva, Zhibek")
+        self.assertEqual(a, b)
+        self.assertNotEqual(a, scanner.norm_tennis("Strakhova, Viktoriya"))
+
+    def test_extract_quote_includes_margin(self):
+        mk = [{"type": "total", "period": 0, "isAlternate": False,
+               "prices": [{"designation": "over", "points": 2.5, "price": -105},
+                          {"designation": "under", "points": 2.5, "price": -105}]}]
+        q = scanner._extract_quote(mk, "ou2.5over", True)
+        self.assertIsNotNone(q)
+        self.assertGreater(q["margin"], 2.0)
 
 
 def _game(home, away, status_name="STATUS_FINAL", date="2026-11-20T20:00Z", sh=2, sa=1):

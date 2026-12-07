@@ -681,23 +681,25 @@ def norm(name: str) -> str:
 
 def squad_tier(name: str) -> str:
     """Identifie l'echelon d'une equipe : 'youth' (U19...), 'res' (reserve/II/B),
-    'fem' (feminines) ou '' (equipe premiere). Deux echelons differents = jamais le meme match.
+    'fem' (feminines), combine ('fem+youth') ou '' (equipe premiere).
+    Deux echelons differents = jamais le meme match.
     Couvre les notations alternatives : '19' sans U, Genclik/Juvenil/Juniors,
     Res./Reserva, Academy/Academia..."""
     s = unicodedata.normalize("NFD", name.lower())
     s = "".join(c for c in s if unicodedata.category(c) != "Mn")
+    tags = []
     # U19 / U-19 / '19' isole en fin de nom / youth / juniors / genclik (TR) / juvenil (ES/PT)
     if (re.search(r"\bu-?\s?(1[6-9]|2[0-3])\b", s)
             or re.search(r"\b(1[6-9]|2[0-3])\b\s*$", s.strip())
             or re.search(r"\b(youth|junior[se]?|genclik|juvenil|primavera|academy|academia)\b", s)):
-        return "youth"
+        tags.append("youth")
     if re.search(r"\b(feminin\w*|women|ladies|femenino|feminino)\b|\(f\)|\(w\)"
-                 r"|\s[wf]$", s.strip()):
-        return "fem"
+                 r"|\s[wf](?:\b|$)", s.strip()):
+        tags.append("fem")
     if (re.search(r"\b(reserves?|reserva|castilla|jong|ii|iii|res)\b", s)
             or re.search(r"\sb$", s.strip())):
-        return "res"
-    return ""
+        tags.append("res")
+    return "+".join(sorted(tags))
 
 
 def choice_group(choice):
@@ -721,7 +723,11 @@ def choice_group(choice):
 
 def norm_tennis(name: str) -> str:
     """Normalisation tennis : reduit au NOM DE FAMILLE (+ initiale si dispo).
-    Gere 'Norrie C.', 'Fernandez, Leylah Annie', 'Cameron Norrie'."""
+    Gere 'Norrie C.', 'Fernandez, Leylah Annie', 'Cameron Norrie', et les
+    paires de doubles 'A / B' (normalise chaque joueur et trie)."""
+    if "/" in name:
+        parts = [norm_tennis(p) for p in name.split("/") if p.strip()]
+        return " / ".join(sorted(p for p in parts if p))
     s = unicodedata.normalize("NFD", name.lower())
     s = "".join(c for c in s if unicodedata.category(c) != "Mn")
     s = re.sub(r"\(.*?\)", " ", s)
@@ -983,8 +989,8 @@ def match_pinnacle(pin_games, sid, team_dom, team_ext, coteur_ts, unique=False):
             # (ex 'Turkey - Super Lig U19', 'England - Premier League 2 U21')
             league_tier = squad_tier(g.get("league", ""))
             if league_tier:
-                g_tier_h = g_tier_h or league_tier
-                g_tier_a = g_tier_a or league_tier
+                g_tier_h = "+".join(sorted(set(filter(None, (g_tier_h + "+" + league_tier).split("+")))))
+                g_tier_a = "+".join(sorted(set(filter(None, (g_tier_a + "+" + league_tier).split("+")))))
             if g_tier_h != tier_d or g_tier_a != tier_e:
                 continue   # U19 vs senior, reserve vs premiere, F vs M : jamais
         pin_ts = parse_pin_start(g.get("start"))
@@ -1069,8 +1075,9 @@ def _extract_quote(markets, choice, draw):
                 if not all(k in prices for k in keys):
                     continue
                 sh = devig_shin([1 / prices[k] for k in keys])
+                margin = round((sum(1 / prices[k] for k in keys) - 1) * 100, 3)
                 return {"odd": prices[keys[idx]], "p": sh[idx], "line": None,
-                        "limit": _max_risk_stake(m)}
+                        "limit": _max_risk_stake(m), "margin": margin}
         return None
 
     if choice.startswith("ou"):
@@ -1092,9 +1099,10 @@ def _extract_quote(markets, choice, draw):
                 if "over" not in prices or "under" not in prices:
                     continue
                 sh = devig_shin([1 / prices["over"], 1 / prices["under"]])
+                margin = round((1 / prices["over"] + 1 / prices["under"] - 1) * 100, 3)
                 i = 0 if side == "over" else 1
                 return {"odd": prices[side], "p": sh[i], "line": pts,
-                        "limit": _max_risk_stake(mk)}
+                        "limit": _max_risk_stake(mk), "margin": margin}
         return None
 
     if choice.startswith("ah"):
@@ -1121,9 +1129,10 @@ def _extract_quote(markets, choice, draw):
                 if "home" not in prices or "away" not in prices:
                     continue
                 sh = devig_shin([1 / prices["home"], 1 / prices["away"]])
+                margin = round((1 / prices["home"] + 1 / prices["away"] - 1) * 100, 3)
                 i = 0 if side == "home" else 1
                 return {"odd": prices[side], "p": sh[i], "line": pts,
-                        "limit": _max_risk_stake(mk)}
+                        "limit": _max_risk_stake(mk), "margin": margin}
         return None
     return None
 
