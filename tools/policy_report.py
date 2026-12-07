@@ -24,9 +24,12 @@ def main():
     a = ap.parse_args()
     c = sqlite3.connect(f"file:{a.db}?mode=ro", uri=True)
     c.row_factory = sqlite3.Row
+    cols = {r[1] for r in c.execute("PRAGMA table_info(alert_log)")}
+    extra = ", pin_move_now" if "pin_move_now" in cols else ""
+    pm_col = ", pin_move" if "pin_move" in cols else ""
     rows = [dict(r) for r in c.execute(
-        "SELECT created_at, start_iso, book, sport, choice, alt_line, clv FROM alert_log "
-        "WHERE clv IS NOT NULL AND COALESCE(clv_late,0)=0 ORDER BY created_at")]
+        f"SELECT created_at, start_iso, book, sport, choice, alt_line, clv{pm_col}{extra} "
+        "FROM alert_log WHERE clv IS NOT NULL AND COALESCE(clv_late,0)=0 ORDER BY created_at")]
     from datetime import datetime
     for r in rows:
         try:
@@ -35,16 +38,18 @@ def main():
             r["start_ts"] = r["created_at"] + 3600
     print(f"# Politique : {len(rows)} alertes avec CLV\n")
     tb = policy.build_table(rows)
-    print("| segment | n | CLV | attendu | +- | decision |\n|---|---|---|---|---|---|")
+    print("| segment | n | CLV | attendu | +- | steam n / attendu | decision (steam) |\n|---|---|---|---|---|---|---|")
     for k, t in sorted(tb["seg"].items(), key=lambda kv: -kv[1]["post"]):
         if t["n"] < 10:
             continue
         ch = {"ml": "1", "ou": "ou0over", "ah": "ah0home"}[k[2]]
-        dec, _ = policy.decide(tb, {"book": k[0], "sport": k[1], "choice": ch, "alt_line": k[3]})
+        dec, _ = policy.decide(tb, {"book": k[0], "sport": k[1], "choice": ch, "alt_line": k[3], "pin_move": 1.0})
+        ts = tb.get("seg_steam", {}).get(k)
+        st_s = f"{ts['n']} / {ts['post']:+.2f}" if ts else "-"
         print(f"| {'/'.join(map(str, k))} | {t['n']} | {t['mean']:+.2f} | {t['post']:+.2f} | "
-              f"{t['post_se']:.2f} | {dec} |")
+              f"{t['post_se']:.2f} | {st_s} | {dec} |")
     if len(rows) > 200:
-        t0 = rows[0]["created_at"] + 6 * 86400
+        t0 = rows[0]["created_at"] + 2 * 86400
         res = {"live": [], "probe": [], "shadow": []}
         for r in rows:
             if r["created_at"] < t0:

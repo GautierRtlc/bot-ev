@@ -188,14 +188,22 @@ class Engine:
         except Exception:
             log.exception("pin hist")
 
-    def _pin_move(self, pin, choice, p_now):
-        """Variation relative (%) de la proba Pinnacle de la selection depuis l'instantane de
-        reference (None si inconnu). > 0 : Pinnacle a releve la selection."""
+    def _pin_ref_prob(self, pin, choice):
+        """Proba Pinnacle de reference (~10-20 min avant) pour calculer le mouvement
+        sur la cote fraiche apres relecture (None si indisponible)."""
         try:
             ref = getattr(self, "_pin_hist_old", None) or getattr(self, "_pin_hist_cur", None)
             if not ref or ref[0] >= time.time() - 60:
                 return None
-            p0 = ref[1].get(pin.get("id"), {}).get(choice)
+            return ref[1].get(pin.get("id"), {}).get(choice) or None
+        except Exception:
+            return None
+
+    def _pin_move(self, pin, choice, p_now):
+        """Variation relative (%) de la proba Pinnacle de la selection depuis l'instantane de
+        reference (None si inconnu). > 0 : Pinnacle a releve la selection."""
+        try:
+            p0 = self._pin_ref_prob(pin, choice)
             return None if not p0 else round((p_now / p0 - 1) * 100, 3)
         except Exception:
             return None
@@ -458,6 +466,8 @@ class Engine:
                         self._budget -= share
                         extra = {"others": self._others(odds_by_match, mkey, cand["book"], cand["choice"]),
                                  "pin_move": self._pin_move(cand["pin"], cand["choice"], cand["p"]),
+                                 "pin_ref_p": self._pin_ref_prob(cand["pin"], cand["choice"]),
+                                 "p_scan": cand["p"],
                                  "split": split}
                         self._emit(cand["slug"], cand["book"], cand["e"], cand["pin"],
                                    mkey, cand["market_label"], cand["sel"], cand["choice"],
@@ -664,6 +674,15 @@ class Engine:
         pin.setdefault("ou", {})
         for pts, ln in lines.items():
             pin["ou"].setdefault(pts, ln)
+        # Alimente l'historique courant avec les lignes de jeux tennis nouvellement chargees
+        # (sans ecraser les valeurs deja memorisees) pour mesurer pin_move aux cycles suivants.
+        cur = getattr(self, "_pin_hist_cur", None)
+        if cur and mid is not None:
+            hist_m = cur[1].setdefault(mid, {})
+            for pts, ln in lines.items():
+                for side in ("over", "under"):
+                    if ln.get(f"p_{side}"):
+                        hist_m.setdefault(f"ou{pts}{side}", ln[f"p_{side}"])
 
     def _find_candidates(self, slug, book, e, pin, min_ev, bankroll, max_odds, mkey,
                          max_ev=0.0, ou_enabled=True, min_liq=0.0):

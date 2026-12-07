@@ -28,6 +28,8 @@ DEFAULT_SETTINGS = {
     "policy_thr": "0.3",       # CLV attendu minimal (%) pour une alerte 'live'
     "policy_min_n": "30",      # obs minimales d'un segment pour se prononcer
     "probe_mult": "0.25",      # multiplicateur de mise des probes (books jamais evalues)
+    "steam_min_move": "0.5",   # mouvement Pinnacle minimal (%) requis quand historique dispo (0 = off)
+    "smarkets_veto_ev": "-2.0",  # veto si Smarkets liquide (<4% spread) donne EV < seuil ; -100 = off
     "max_daily_pct": "10",  # exposition max (% bankroll) engagee sur 24 h ; 0 = illimite
     "dd_stop_pct": "25",    # drawdown (% depuis le pic) au-dela duquel plus aucune alerte ; 0 = off
     "min_surebet": "1.5",   # profit minimal (%) pour alerter un surebet ; 0 = desactive
@@ -129,7 +131,7 @@ def init():
             closing_fair REAL, clv REAL,
             clv_missed INTEGER DEFAULT 0, odd_close_book REAL, clv_late INTEGER DEFAULT 0,
             pin_odd REAL, pin_id INTEGER, pin_limit REAL, alt_line INTEGER, tier INTEGER,
-            ckey TEXT UNIQUE, others TEXT, pin_move REAL
+            ckey TEXT UNIQUE, others TEXT, pin_move REAL, pin_move_now REAL, p_scan REAL
         );
         -- Collecte 'ombre' : cote de l'AUTRE cote d'un marche a 2 issues chez les books
         -- francais, lue au moment d'une alerte Mystake. Le CLV de ce pari se calcule
@@ -279,6 +281,16 @@ def init():
                 c.execute(f"ALTER TABLE {table} ADD COLUMN others TEXT")
             if cols and "pin_move" not in cols:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN pin_move REAL")
+            if cols and "pin_move_now" not in cols:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN pin_move_now REAL")
+            if cols and "p_scan" not in cols:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN p_scan REAL")
+        cols_al = {r["name"] for r in c.execute("PRAGMA table_info(alert_log)")}
+        if cols_al:
+            for col, typ in (("margin", "REAL"), ("smarkets_p", "REAL"),
+                             ("smarkets_spread", "REAL"), ("smarkets_ev", "REAL")):
+                if col not in cols_al:
+                    c.execute(f"ALTER TABLE alert_log ADD COLUMN {col} {typ}")
 
 
 # ---------- integrite / reconstruction ----------
@@ -853,8 +865,9 @@ def log_alert(r, shadow=0):
                                                league, sel, odd, book, p, ev, start_iso,
                                                pin_odd, pin_id, pin_age_s, pin_unverified,
                                                odd_scan, book_age_s, alt_line, pin_limit, tier, shadow,
-                                               others, pin_move)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                               others, pin_move, pin_move_now, p_scan, margin,
+                                               smarkets_p, smarkets_spread, smarkets_ev)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (int(time.time()), r.get("rencid", 0), r.get("choice", ""),
              r.get("sport", ""), r.get("match", "?"), r.get("league", ""),
              sel, r.get("odd", 0), r.get("book", "?"), r.get("p", 0),
@@ -864,15 +877,17 @@ def log_alert(r, shadow=0):
              r.get("odd_scan"), r.get("book_age_s"),
              None if r.get("alt_line") is None else int(bool(r["alt_line"])),
              r.get("pin_limit"), r.get("tier"), int(bool(shadow)),
-             json.dumps(r["others"]) if r.get("others") else None, r.get("pin_move")))
+             json.dumps(r["others"]) if r.get("others") else None,
+             r.get("pin_move"), r.get("pin_move_now"), r.get("p_scan"), r.get("margin"),
+             r.get("smarkets_p"), r.get("smarkets_spread"), r.get("smarkets_ev")))
 
 
 def policy_rows():
     """Lignes servant a estimer le CLV par segment (alertes live ET shadow)."""
     with conn() as c:
         return [dict(r) for r in c.execute(
-            "SELECT book, sport, choice, alt_line, clv FROM alert_log "
-            "WHERE clv IS NOT NULL AND COALESCE(clv_late, 0) = 0")]
+            "SELECT book, sport, choice, alt_line, clv, pin_move, pin_move_now, ev "
+            "FROM alert_log WHERE clv IS NOT NULL AND COALESCE(clv_late, 0) = 0")]
 
 
 def log_probe(r, ckey):

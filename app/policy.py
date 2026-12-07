@@ -1,19 +1,21 @@
-"""Politique de selection par segment, fondee sur le CLV observe.
+"""Politique de selection par segment et confirmation de mouvement, fondee sur le CLV observe.
 
-Pourquoi : sur 1 010 alertes (17 j), le CLV moyen est de -1.7 % (+- 0.4) : l'EV
-nominal calcule contre Pinnacle ne predit pas le CLV. Parier chaque alerte avec
-une mise proportionnelle a l'EV nominal est donc perdant. Ici on estime, par
-segment (book x sport x marche x ligne alternative), le CLV REEL attendu avec un
-shrinkage bayesien empirique, et on ne mise que ou il est positif.
+Pourquoi : sur 600+ alertes, l'EV nominal calcule contre Pinnacle seul ne predit pas
+le CLV (lambda ~ 0.2) : sans mouvement Pinnacle recent (pin_move <= 0), la proba
+Pinnacle derive vers le book (-9.7 % en moyenne -> CLV -5.6 %). En revanche, quand
+Pinnacle vient de monter vers notre selection (pin_move >= +0.5 %), le book est
+reellement en retard et le CLV devient positif (+3.2 % en foot).
+
+Ici on :
+  1. Filtre les alertes sans confirmation steam (pin_move < steam_min_move -> shadow),
+  2. Estime le CLV attendu par shrinkage bayesien empirique avec prior par (book, sport)
+     (un sport perdant comme le basket n'empoisonne plus le prior du foot),
+  3. Evalue les alertes steam sur la table conditionnelle au steam (seg_steam).
 
 Trois decisions par alerte :
   live   -> alerte envoyee, mise = Kelly 1/4 sur le CLV attendu (plancher = mise mini)
-  probe  -> segment sans donnees ET book sans historique : alerte a mise reduite
-            (c'est la seule facon d'apprendre sur les books francais)
+  probe  -> segment sans donnees ou book sans historique : alerte a mise reduite
   shadow -> alerte NON envoyee mais journalisee : le CLV continue d'etre mesure
-            (la politique peut donc changer d'avis quand les donnees changent)
-
-Pur Python (pas de pandas) : tourne dans l'image du bot telle quelle.
 """
 import math
 import statistics
@@ -22,10 +24,15 @@ import time
 DEFAULTS = {
     "policy_mode": "explore",   # off | strict | explore
     "policy_thr": 0.3,          # CLV attendu minimal (%) pour passer en live
-    "policy_min_n": 30,         # en dessous : segment 'sans donnees'
+    "policy_min_n": 30,         # obs minimales d'un segment (table globale)
     "probe_mult": 0.25,         # multiplicateur de mise des probes
     "policy_tau": 1.0,          # ecart-type (%) du vrai CLV entre segments
-    "prior_min_n": 100,         # obs minimales pour utiliser la moyenne du BOOK comme prior
+    "prior_min_n": 100,         # obs minimales pour considerer un BOOK comme evalue
+    "bs_prior_min_n": 40,       # obs minimales (book, sport) pour servir de prior
+    "steam_min_move": 0.5,      # mouvement Pinnacle minimal (%) requis (0 = desactive)
+    "steam_min_n": 15,          # obs minimales d'un segment en regime steam
+    "smarkets_veto_ev": -2.0,   # veto si Smarkets liquide donne EV < seuil (-100 = off)
+    "smarkets_max_spread": 0.04, # spread max Smarkets pour juger le carnet liquide
 }
 TTL_S = 3600
 
@@ -60,41 +67,72 @@ def seg_key(r):
             1 if r.get("alt_line") else 0)
 
 
-def build_table(rows, tau=None, prior_min_n=None):
-    """rows : dicts avec book, sport, choice, alt_line, clv (en %). Retourne
-    {'seg': {key: {n, mean, post, post_se, prior}}, 'book': {book: {n, mean}}, 'mu0': ...}."""
-    tau = DEFAULTS["policy_tau"] if tau is None else tau
-    prior_min_n = DEFAULTS["prior_min_n"] if prior_min_n is None else prior_min_n
-    seg, book = {}, {}
+def _compute_stats(rows, tau, bs_min_n):
+    """Calcule les posterieurs bayesiens pour un ensemble de lignes."""
+    seg, book, book_sport, sport_mkt = {}, {}, {}, {}
     for r in rows:
         clv = r.get("clv")
         if clv is None:
             continue
-        seg.setdefault(seg_key(r), []).append(float(clv))
-        book.setdefault(r.get("book") or "?", []).append(float(clv))
+        v = float(clv)
+        k = seg_key(r)
+        seg.setdefault(k, []).append(v)
+        book.setdefault(k[0], []).append(v)
+        book_sport.setdefault((k[0], k[1]), []).append(v)
+        sport_mkt.setdefault((k[1], k[2]), []).append(v)
     allv = [v for xs in seg.values() for v in xs]
     pooled_var = statistics.pvariance(allv) if len(allv) > 2 else 25.0
     pooled_var = max(pooled_var, 1.0)
     book_stat = {b: {"n": len(xs), "mean": sum(xs) / len(xs)} for b, xs in book.items()}
+    bs_stat = {k: {"n": len(xs), "mean": sum(xs) / len(xs)} for k, xs in book_sport.items()}
+    sm_stat = {k: {"n": len(xs), "mean": sum(xs) / len(xs)} for k, xs in sport_mkt.items()}
     out = {}
+    t2 = tau * tau
     for k, xs in seg.items():
         n = len(xs)
         m = sum(xs) / n
-        # variance du segment, regularisee vers la variance poolee (petits n)
         v = statistics.variance(xs) if n > 2 else pooled_var
         v = (v * (n - 1) + pooled_var * 3) / (n - 1 + 3) if n > 1 else pooled_var
         se2 = v / n
-        bs = book_stat[k[0]]
-        prior = bs["mean"] if bs["n"] >= prior_min_n else 0.0
-        t2 = tau * tau
+        bs = bs_stat.get((k[0], k[1]))
+        sm = sm_stat.get((k[1], k[2]))
+        if bs and bs["n"] >= bs_min_n:
+            prior = bs["mean"]
+        elif sm and sm["n"] >= bs_min_n:
+            prior = sm["mean"]
+        else:
+            prior = 0.0
         w = 1 / se2 + 1 / t2
         out[k] = {"n": n, "mean": m, "post": (m / se2 + prior / t2) / w,
                   "post_se": math.sqrt(1 / w), "prior": prior}
-    return {"seg": out, "book": book_stat, "tau": tau, "prior_min_n": prior_min_n}
+    return out, book_stat, bs_stat
 
 
-def decide(table, r, settings=None):
-    """Retourne (decision, info). decision in {'live','probe','shadow'}."""
+def build_table(rows, tau=None, prior_min_n=None, bs_prior_min_n=None, steam_min_move=None):
+    """rows : dicts avec book, sport, choice, alt_line, clv (en %) et optionnellement pin_move.
+    Retourne les tables globale et steam (pin_move >= steam_min_move)."""
+    tau = DEFAULTS["policy_tau"] if tau is None else tau
+    prior_min_n = DEFAULTS["prior_min_n"] if prior_min_n is None else prior_min_n
+    bs_min_n = DEFAULTS["bs_prior_min_n"] if bs_prior_min_n is None else bs_prior_min_n
+    steam_thr = DEFAULTS["steam_min_move"] if steam_min_move is None else steam_min_move
+
+    seg, book_stat, bs_stat = _compute_stats(rows, tau, bs_min_n)
+    steam_rows = [r for r in rows if r.get("pin_move") is not None and float(r["pin_move"]) >= steam_thr]
+    seg_steam, _, bs_steam = _compute_stats(steam_rows, tau, max(15, bs_min_n // 2))
+    return {
+        "seg": seg,
+        "book": book_stat,
+        "book_sport": bs_stat,
+        "seg_steam": seg_steam,
+        "book_sport_steam": bs_steam,
+        "tau": tau,
+        "prior_min_n": prior_min_n,
+        "bs_prior_min_n": bs_min_n,
+        "steam_min_move": steam_thr,
+    }
+
+
+def _parse_settings(settings):
     s = dict(DEFAULTS)
     for k, v in (settings or {}).items():
         if k in s and v not in (None, ""):
@@ -102,21 +140,97 @@ def decide(table, r, settings=None):
                 s[k] = type(DEFAULTS[k])(float(v)) if not isinstance(DEFAULTS[k], str) else str(v)
             except (TypeError, ValueError):
                 pass
+    return s
+
+
+def decide(table, r, settings=None):
+    """Retourne (decision, info). decision in {'live','probe','shadow'}."""
+    s = _parse_settings(settings)
     mode = s["policy_mode"]
     k = seg_key(r)
     if mode == "off":
         return "live", {"key": k, "mode": mode}
-    t = table.get("seg", {}).get(k)
+
+    steam_min = float(s["steam_min_move"])
+    pm = r.get("pin_move")
+    pm_now = r.get("pin_move_now")
     bs = table.get("book", {}).get(k[0], {"n": 0, "mean": 0.0})
     book_known = bs["n"] >= table.get("prior_min_n", DEFAULTS["prior_min_n"])
-    info = {"key": k, "mode": mode, "n": t["n"] if t else 0,
-            "mean": t["mean"] if t else None, "post": t["post"] if t else None,
-            "post_se": t["post_se"] if t else None, "book_n": bs["n"]}
-    if t and t["n"] >= int(s["policy_min_n"]):
+
+    t_glob = table.get("seg", {}).get(k)
+
+    def _shadow(reason, **extra):
+        d = {
+            "key": k, "mode": mode, "n": t_glob["n"] if t_glob else 0,
+            "mean": t_glob["mean"] if t_glob else None,
+            "post": t_glob["post"] if t_glob else None,
+            "post_se": t_glob["post_se"] if t_glob else None,
+            "book_n": bs["n"], "reason": reason,
+        }
+        d.update(extra)
+        return "shadow", d
+
+    # Veto Smarkets : si le carnet Smarkets est liquide (spread <= smarkets_max_spread)
+    # et contredit franchement Pinnacle (EV Smarkets < smarkets_veto_ev), Pinnacle
+    # est probablement un outlier -> shadow (on continue de mesurer le CLV).
+    veto_thr = float(s["smarkets_veto_ev"])
+    smk_p = r.get("smarkets_p")
+    smk_sp = r.get("smarkets_spread")
+    if (veto_thr > -50 and smk_p is not None and smk_sp is not None
+            and float(smk_sp) <= float(s["smarkets_max_spread"])):
+        smk_ev = r.get("smarkets_ev")
+        if smk_ev is None and r.get("odd"):
+            smk_ev = (float(smk_p) * float(r["odd"]) - 1) * 100
+        if smk_ev is not None and float(smk_ev) < veto_thr:
+            return _shadow("smarkets_veto", smarkets_ev=float(smk_ev))
+
+    # Filtre steam : si l'historique Pinnacle montre l'absence de mouvement vers
+    # notre selection (pin_move < steam_min), ou une chute immediate au refresh,
+    # on passe en shadow pour eviter le Winner's Curse sur cote Pinnacle isolee.
+    if steam_min > 0:
+        if pm is not None and float(pm) < steam_min:
+            return _shadow("no_steam", pin_move=float(pm))
+        if pm is None and pm_now is not None and float(pm_now) < -0.5:
+            return _shadow("drop_now", pin_move_now=float(pm_now))
+        # Consensus cross-books : sans historique Pinnacle (pm is None), si >= 2 autres
+        # books affichent deja une cote >= a la notre, Pinnacle est probablement isole.
+        others = r.get("others")
+        if pm is None and isinstance(others, dict) and len(others) >= 2 and r.get("odd"):
+            med_other = statistics.median(float(v) for v in others.values())
+            if float(r["odd"]) <= med_other:
+                return _shadow("consensus_against", others_med=med_other)
+
+    is_steam = pm is not None and steam_min > 0 and float(pm) >= steam_min
+    t_st = table.get("seg_steam", {}).get(k) if is_steam else None
+    steam_min_n = int(s["steam_min_n"])
+    # En regime steam : priorite aux stats steam si n >= steam_min_n ; sinon
+    # repli sur la table globale si le segment y est deja etabli et positif.
+    if is_steam and t_st and t_st["n"] >= steam_min_n:
+        t = t_st
+        min_n = steam_min_n
+        regime = "steam"
+    elif is_steam and t_st and (not t_glob or t_glob["n"] < int(s["policy_min_n"])):
+        t = t_st
+        min_n = steam_min_n
+        regime = "steam"
+    else:
+        t = t_glob
+        min_n = int(s["policy_min_n"])
+        regime = "all"
+
+    info = {
+        "key": k, "mode": mode, "regime": regime,
+        "n": t["n"] if t else 0,
+        "mean": t["mean"] if t else None,
+        "post": t["post"] if t else None,
+        "post_se": t["post_se"] if t else None,
+        "book_n": bs["n"],
+        "pin_move": float(pm) if pm is not None else None,
+    }
+    if t and t["n"] >= min_n:
         return ("live" if t["post"] >= s["policy_thr"] else "shadow"), info
-    # segment sans donnees suffisantes
     if mode == "explore" and not book_known:
-        return "probe", info             # book jamais evalue : on apprend, mise reduite
+        return "probe", info
     if t and t["post"] >= s["policy_thr"]:
         return ("probe" if mode == "explore" else "shadow"), info
     return "shadow", info
@@ -140,15 +254,20 @@ def stake_for(decision, info, p, odd, bankroll, nominal_ev, compute_stake, min_s
 
 class Cache:
     """Table recalculee depuis la base au plus toutes les TTL_S secondes."""
-    def __init__(self, loader):
-        self.loader, self.table, self.ts = loader, None, 0
+    def __init__(self, loader, steam_getter=None):
+        self.loader, self.steam_getter = loader, steam_getter
+        self.table, self.ts = None, 0
 
     def get(self, force=False):
         if force or self.table is None or time.time() - self.ts > TTL_S:
             try:
-                self.table = build_table(self.loader())
+                sm = self.steam_getter() if self.steam_getter else None
+                self.table = build_table(self.loader(), steam_min_move=sm)
                 self.ts = time.time()
             except Exception:
                 if self.table is None:
-                    self.table = {"seg": {}, "book": {}, "tau": 1.0, "prior_min_n": 100}
+                    self.table = {"seg": {}, "book": {}, "book_sport": {},
+                                  "seg_steam": {}, "book_sport_steam": {},
+                                  "tau": 1.0, "prior_min_n": 100,
+                                  "bs_prior_min_n": 40, "steam_min_move": 0.5}
         return self.table

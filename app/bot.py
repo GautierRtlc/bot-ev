@@ -36,6 +36,7 @@ import engine
 import policy
 import scanner
 import settle
+import smarkets
 
 def _log_handlers():
     """Console + fichier `bot.log` dans le dossier de la DB (monte en bind).
@@ -75,7 +76,8 @@ ALERT_RETRY_COOLDOWN_S = 600
 SETTABLE = {"min_ev", "bankroll", "hours", "interval_min", "sports", "max_odds", "tier1",
             "quiet", "min_surebet", "max_ev", "ou_enabled", "min_liquidity",
             "max_daily_pct", "dd_stop_pct", "policy_mode", "policy_thr", "policy_min_n",
-            "probe_mult", "probe_books", "probe_min_ev", "multi_book"}
+            "probe_mult", "probe_books", "probe_min_ev", "multi_book", "steam_min_move",
+            "smarkets_veto_ev"}
 
 
 def esc(s):
@@ -680,12 +682,20 @@ def _refresh_alert_quote(r):
                  pin_age, r.get("match"), r.get("sel") or r.get("choice"))
         r["_skip"] = "pin_stale"
         return False
+    p_scan = r.get("p_scan") or r.get("p")
+    r["p_scan"] = p_scan
     r["pin_odd"] = q["odd"]
     r["p"] = q["p"]
     r["fair"] = 1 / q["p"]
     r["ev"] = (q["p"] * (r.get("odd") or 0) - 1) * 100
     r["pin_ts"] = time.time()
     r["pin_age_s"] = q.get("age")
+    if p_scan:
+        r["pin_move_now"] = round((q["p"] / p_scan - 1) * 100, 3)
+    if r.get("pin_ref_p"):
+        r["pin_move"] = round((q["p"] / r["pin_ref_p"] - 1) * 100, 3)
+    if q.get("margin") is not None:
+        r["margin"] = q["margin"]
     if q.get("limit") is not None:
         r["pin_limit"] = q["limit"]
     r["pin_unverified"] = False
@@ -704,10 +714,25 @@ def _refresh_alert_quote(r):
                  r.get("match"), r.get("sel") or r.get("choice"), r["ev"], min_ev)
         r["_skip"] = "value"
         return False
+    # Confirmation gratuite Smarkets Exchange (best-effort : ne bloque jamais sur erreur)
+    try:
+        sq = smarkets.get_quote(sport, m_parts[0], m_parts[1], ts, r.get("choice"))
+        if sq and sq.get("p"):
+            r["smarkets_p"] = sq["p"]
+            r["smarkets_fair"] = sq["fair"]
+            r["smarkets_spread"] = sq["spread"]
+            r["smarkets_ev"] = round((sq["p"] * (r.get("odd") or 0) - 1) * 100, 2)
+    except Exception:
+        log.debug("smarkets confirm error", exc_info=True)
     return True
 
 
-POLICY = policy.Cache(db.policy_rows)
+def _steam_min_setting():
+    v = db.get_setting("steam_min_move")
+    return 0.5 if v in (None, "") else float(v)
+
+
+POLICY = policy.Cache(db.policy_rows, steam_getter=_steam_min_setting)
 
 
 def _fade_collect(r):
@@ -778,17 +803,27 @@ async def send_live_alert(r):
                                           probe_mult=float(st.get("probe_mult", 0.25) or 0.25))
         if dec == "shadow":
             db.log_alert(r, shadow=1)       # journalisee : le CLV continue d'etre mesure
-            log.info("alerte OMBRE (segment %s, CLV attendu %s, n=%s) : %s",
-                     info.get("key"), None if info.get("post") is None else f"{info['post']:+.1f}%",
-                     info.get("n"), r.get("match", "?"))
+            rsn = f" [{info['reason']}]" if info.get("reason") else ""
+            log.info("alerte OMBRE%s (segment %s, CLV attendu %s, n=%s, pm=%s) : %s",
+                     rsn, info.get("key"), None if info.get("post") is None else f"{info['post']:+.1f}%",
+                     info.get("n"), r.get("pin_move"), r.get("match", "?"))
             await asyncio.to_thread(_fade_collect, r)
             return
         if dec == "probe":
             note = ("\n🧪 <i>Probe : segment/book sans historique, mise réduite "
                     f"(n={info.get('n', 0)})</i>")
         elif info.get("post") is not None:
-            note = (f"\n📊 <i>Segment {'/'.join(map(str, info['key']))} : CLV attendu "
+            reg = " [steam]" if info.get("regime") == "steam" else ""
+            note = (f"\n📊 <i>Segment {'/'.join(map(str, info['key']))}{reg} : CLV attendu "
                     f"{info['post']:+.1f}% (n={info['n']})</i>")
+        if r.get("pin_move") is not None and r["pin_move"] >= 0.5:
+            note += f"\n🚀 <i>Steam Pinnacle : {r['pin_move']:+.1f}%</i>"
+        if r.get("smarkets_p") and r.get("smarkets_spread") is not None and r["smarkets_spread"] <= 0.05:
+            note += (f"\n⚖️ <i>Smarkets fair {r['smarkets_fair']:.2f} "
+                     f"(EV {r['smarkets_ev']:+.1f}%, spread {r['smarkets_spread']*100:.1f}%)</i>")
+        if r.get("others"):
+            top_o = sorted(r["others"].items(), key=lambda kv: -kv[1])[:3]
+            note += "\n📚 <i>Autres : " + ", ".join(f"{esc(b)} {v:.2f}" for b, v in top_o) + "</i>"
     except Exception:
         log.exception("policy (alerte envoyee sans filtre)")
     # [multi-book] meme issue alertee chez 2 books : la mise Kelly est PARTAGEE (sinon l'exposition
@@ -1531,6 +1566,10 @@ async def cmd_settings(update: Update, context):
         f"   <code>/set interval_min 2</code>  <i>(1 min recommandé, 3 min si surcharge)</i>\n\n"
         f"💎 <b>Surebet minimum</b> : +{float(s.get('min_surebet', 1.5)):.1f}%\n"
         f"   <code>/set min_surebet 2.0</code>  <i>(ex: 1.0 pour plus de surebets, 3.0 pour seulement les belles opérations)</i>\n\n"
+        f"🚀 <b>Steam Pinnacle min</b> : +{float(s.get('steam_min_move', 0.5)):.1f}%\n"
+        f"   <code>/set steam_min_move 0.5</code>  <i>(mouvement Pinnacle min requis ; 0 = désactivé)</i>\n\n"
+        f"⚖️ <b>Veto Smarkets</b> : {float(s.get('smarkets_veto_ev', -2.0)):+.1f}%\n"
+        f"   <code>/set smarkets_veto_ev -2.0</code>  <i>(coupe si Smarkets liquide donne EV &lt; seuil ; -100 = off)</i>\n\n"
         f"🌙 <b>Mode nuit (quiet)</b> : {quiet_txt}\n"
         f"   <code>/set quiet 23:00-07:00</code>  <i>(plage horaire sans alertes, ex: 23-8 ou 23:00-07:00)</i>\n"
         f"   <code>/set quiet 0</code>  <i>(désactiver le mode nuit)</i>\n\n"
@@ -1543,8 +1582,10 @@ async def cmd_settings(update: Update, context):
 
 async def cmd_policy(update: Update, context):
     """Etat de la politique de selection : CLV observe et decision par segment."""
-    tb = POLICY.get(force=True)
     st = db.all_settings()
+    steam_thr = float(st.get("steam_min_move", 0.5) or 0)
+    tb = policy.build_table(db.policy_rows(), steam_min_move=steam_thr)
+    POLICY.table, POLICY.ts = tb, time.time()
     rows = []
     for k, t in sorted(tb["seg"].items(), key=lambda kv: -kv[1]["post"]):
         if t["n"] < 10:
@@ -1552,20 +1593,24 @@ async def cmd_policy(update: Update, context):
         dec, _ = policy.decide(tb, {"book": k[0], "sport": k[1],
                                     "choice": {"ml": "1", "ou": "ou0over", "ah": "ah0home"}[k[2]],
                                     "alt_line": k[3]}, st)
+        st_t = tb.get("seg_steam", {}).get(k)
+        st_txt = (f" | 🚀 {st_t['post']:+.1f}% (n={st_t['n']})"
+                  if st_t and st_t["n"] >= 5 else "")
         rows.append(f"{'🟢' if dec == 'live' else '🧪' if dec == 'probe' else '⚪'} "
                     f"{k[0]}/{k[1]}/{k[2]}{'/alt' if k[3] else ''} n={t['n']} "
-                    f"CLV {t['mean']:+.1f}% → attendu {t['post']:+.1f}%±{t['post_se']:.1f}")
+                    f"CLV {t['mean']:+.1f}% → {t['post']:+.1f}%±{t['post_se']:.1f}{st_txt}")
     with db.conn() as c:
         n_live, n_sh = c.execute("SELECT SUM(COALESCE(shadow,0)=0), SUM(COALESCE(shadow,0)=1) "
                                  "FROM alert_log WHERE created_at > ?",
                                  (int(time.time()) - 86400,)).fetchone()
         n_fade = c.execute("SELECT COUNT(*) FROM fade_log").fetchone()[0]
     msg = (f"<b>Politique</b> : mode <code>{esc(str(st.get('policy_mode')))}</code>, "
-           f"seuil {st.get('policy_thr')}%, n min {st.get('policy_min_n')}\n"
+           f"seuil {st.get('policy_thr')}%, n min {st.get('policy_min_n')}, "
+           f"steam ≥ {steam_thr:.1f}%\n"
            f"24 h : {n_live or 0} alertes envoyées, {n_sh or 0} en ombre ; "
            f"{n_fade} lignes de collecte 'autre côté'.\n\n"
            + ("\n".join(rows[:30]) or "Pas encore de segment avec n ≥ 10.")
-           + "\n\n🟢 live · 🧪 probe · ⚪ ombre (mesuré, non envoyé)")
+           + "\n\n🟢 live · 🧪 probe · ⚪ ombre · 🚀 régime steam")
     await update.message.reply_text(msg[:4000], parse_mode="HTML")
 
 
@@ -1600,7 +1645,7 @@ async def cmd_set(update: Update, context):
     key, value = args
     if key in {"min_ev", "bankroll", "hours", "interval_min", "max_odds", "max_ev",
                "min_liquidity", "max_daily_pct", "dd_stop_pct", "policy_thr", "policy_min_n",
-               "probe_mult", "probe_min_ev"}:
+               "probe_mult", "probe_min_ev", "steam_min_move", "smarkets_veto_ev"}:
         try:
             float(value)
         except ValueError:
@@ -1623,6 +1668,8 @@ async def cmd_set(update: Update, context):
         value = f"{db.set_bankroll(value):.2f}"   # recale aussi l'ancrage de coherence
     else:
         db.set_setting(key, value)
+    if key in {"policy_thr", "policy_min_n", "steam_min_move"}:
+        POLICY.ts = 0
     old_txt = str(old) if old not in (None, "") else "(non defini)"
     await update.message.reply_text(f"✅ {key} : {old_txt} → {value}")
 
@@ -1693,7 +1740,7 @@ def _build_info():
     un autre dossier), ces dates ne correspondent pas a celles du disque. C'est
     le seul moyen de verifier depuis `docker logs` quel code tourne vraiment."""
     out = []
-    for mod in (db, scanner, books, engine, settle):
+    for mod in (db, scanner, books, engine, settle, smarkets):
         f = getattr(mod, "__file__", "") or "?"
         try:
             out.append(f"{os.path.basename(f)}={int(os.path.getmtime(f))}")

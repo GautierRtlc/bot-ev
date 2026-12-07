@@ -62,6 +62,60 @@ class TestDecide(unittest.TestCase):
         t = self.tb["seg"][("Mystake", "tennis", "ml", 0)]
         self.assertLess(t["post"], t["mean"] - 1.0)   # +5 observe -> nettement reduit
 
+    def test_steam_gate_and_book_sport_prior(self):
+        # Un basket tres perdant (-3%) ne doit pas empoisonner Mystake/foot/ou/0 (+3.5%, n=18)
+        rws = (rows("Mystake", "basket", "1", 0, 400, -3.0, seed=1)
+               + rows("Mystake", "foot", "ou2.5over", 1, 80, +2.0, seed=2)
+               + rows("Mystake", "foot", "ou2.5over", 0, 18, +3.5, seed=3))
+        tb = policy.build_table(rws)
+        t_ou0 = tb["seg"][("Mystake", "foot", "ou", 0)]
+        self.assertGreater(t_ou0["prior"], 0.0)
+        self.assertGreater(t_ou0["post"], 0.5)
+        # Sans steam (pin_move = 0.0 ou -1.0) -> shadow meme sur un segment gagnant
+        dec0, info0 = policy.decide(tb, {"book": "Mystake", "sport": "foot",
+                                         "choice": "ou2.5over", "alt_line": 1, "pin_move": 0.0})
+        self.assertEqual(dec0, "shadow")
+        self.assertEqual(info0["reason"], "no_steam")
+        # Chute immediate au refresh sans historique -> shadow
+        dec_drop, info_drop = policy.decide(tb, {"book": "Mystake", "sport": "foot",
+                                                 "choice": "ou2.5over", "alt_line": 1,
+                                                 "pin_move_now": -1.2})
+        self.assertEqual(dec_drop, "shadow")
+        self.assertEqual(info_drop["reason"], "drop_now")
+
+    def test_steam_regime_unlocks_segment(self):
+        # Segment globalement negatif (-1%) mais positif en regime steam (+4% sur n=20)
+        r_bad = [dict(x, pin_move=0.0) for x in rows("Mystake", "foot", "ah-0.5home", 1, 40, -5.0, seed=5)]
+        r_good = [dict(x, pin_move=1.5) for x in rows("Mystake", "foot", "ah-0.5home", 1, 25, +4.5, seed=6)]
+        tb = policy.build_table(r_bad + r_good)
+        self.assertEqual(policy.decide(tb, {"book": "Mystake", "sport": "foot",
+                                            "choice": "ah-0.5home", "alt_line": 1,
+                                            "pin_move": 1.2})[0], "live")
+        self.assertEqual(policy.decide(tb, {"book": "Mystake", "sport": "foot",
+                                            "choice": "ah-0.5home", "alt_line": 1,
+                                            "pin_move": 0.0})[0], "shadow")
+
+    def test_smarkets_veto_and_consensus(self):
+        r_good = [dict(x, pin_move=1.5) for x in rows("Mystake", "foot", "ou2.5over", 1, 30, +3.0, seed=7)]
+        tb = policy.build_table(r_good)
+        # Smarkets liquide (spread 0.02) avec EV -3.5% -> shadow (smarkets_veto)
+        d_veto, i_veto = policy.decide(tb, {"book": "Mystake", "sport": "foot", "choice": "ou2.5over",
+                                            "alt_line": 1, "pin_move": 1.2, "odd": 2.0,
+                                            "smarkets_p": 0.48, "smarkets_spread": 0.02, "smarkets_ev": -4.0})
+        self.assertEqual(d_veto, "shadow")
+        self.assertEqual(i_veto["reason"], "smarkets_veto")
+        # Smarkets illiquide (spread 0.10) ne veto pas
+        d_ill, _ = policy.decide(tb, {"book": "Mystake", "sport": "foot", "choice": "ou2.5over",
+                                      "alt_line": 1, "pin_move": 1.2, "odd": 2.0,
+                                      "smarkets_p": 0.48, "smarkets_spread": 0.10, "smarkets_ev": -4.0})
+        self.assertEqual(d_ill, "live")
+        # Sans pin_move et >=2 autres books >= odd -> shadow (consensus_against)
+        d_cons, i_cons = policy.decide(tb, {"book": "Mystake", "sport": "foot", "choice": "ou2.5over",
+                                            "alt_line": 1, "odd": 2.0,
+                                            "others": {"Winamax": 2.05, "PMU": 2.02}})
+        self.assertEqual(d_cons, "shadow")
+        self.assertEqual(i_cons["reason"], "consensus_against")
+
 
 class TestStake(unittest.TestCase):
     def test_shadow_zero_probe_small_live_floor(self):

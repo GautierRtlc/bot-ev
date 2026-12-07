@@ -84,11 +84,20 @@ class TestDb(unittest.TestCase):
     def test_alert_log_stores_features(self):
         db.log_alert({"choice": "1", "sport": "foot", "match": "A vs B", "odd": 2.0, "book": "Winamax",
                       "p": 0.5, "ev": 1.0, "start": "2026-12-05T18:00:00Z",
-                      "others": {"Mystake": 2.2}, "pin_move": 1.5})
+                      "others": {"Mystake": 2.2}, "pin_move": 1.5,
+                      "pin_move_now": 0.8, "p_scan": 0.496, "margin": 2.5,
+                      "smarkets_p": 0.51, "smarkets_spread": 0.02, "smarkets_ev": 2.0})
         with db.conn() as c_:
-            r = dict(c_.execute("SELECT others, pin_move FROM alert_log").fetchone())
+            r = dict(c_.execute("SELECT others, pin_move, pin_move_now, p_scan, margin, "
+                                "smarkets_p, smarkets_spread, smarkets_ev FROM alert_log").fetchone())
         self.assertEqual(json.loads(r["others"]), {"Mystake": 2.2})
         self.assertEqual(r["pin_move"], 1.5)
+        self.assertEqual(r["pin_move_now"], 0.8)
+        self.assertEqual(r["p_scan"], 0.496)
+        self.assertEqual(r["margin"], 2.5)
+        self.assertEqual(r["smarkets_p"], 0.51)
+        self.assertEqual(r["smarkets_spread"], 0.02)
+        self.assertEqual(r["smarkets_ev"], 2.0)
 
     def test_has_bet_book_filter(self):
         with db.conn() as c_:
