@@ -1140,6 +1140,7 @@ async def cmd_help(update: Update, context):
         "<b>Gestion :</b>\n"
         "/set <clé> <valeur> — Modifier un réglage (ex: /set min_ev 2.5)\n"
         "/bet <cote> <mise> <desc> — Enregistrer un pari pris hors alerte\n"
+        "/freebet [book] [montant] — Convertir un freebet en cash garanti\n"
         "/pause — Suspendre les alertes\n"
         "/resume — Réactiver les alertes\n"
         "/restart — Redémarrer le bot proprement\n"
@@ -1700,6 +1701,50 @@ async def cmd_bet(update: Update, context):
         f"(reglement via /pending)", parse_mode="HTML")
 
 
+async def cmd_freebet(update: Update, context):
+    """Convertisseur Freebet SNR : /freebet [book] [montant] (ex: /freebet Winamax 20)."""
+    if ENGINE is None:
+        await update.message.reply_text("Moteur pas encore demarre.")
+        return
+    book, stake = None, 10.0
+    for arg in (context.args or []):
+        try:
+            stake = float(arg.replace(",", "."))
+            continue
+        except ValueError:
+            pass
+        match_b = next((b for b in engine.BOOKS_ACTIVE if b.lower() == arg.lower()), None)
+        if match_b:
+            book = match_b
+        else:
+            await update.message.reply_text(
+                f"Book inconnu : {esc(arg)}\n"
+                f"Usage : <code>/freebet [Winamax|PMU|Betclic|Unibet|Mystake] [montant]</code>",
+                parse_mode="HTML")
+            return
+    if stake <= 0:
+        await update.message.reply_text("Montant invalide (> 0 attendu).")
+        return
+    opps = await asyncio.to_thread(ENGINE.find_freebets, target_book=book, stake=stake)
+    if not opps:
+        await update.message.reply_text(
+            "Aucune conversion freebet >= 55% trouvée sur le dernier cycle.\n"
+            "<i>(Laisse tourner un cycle ou vérifie après enrichissement O/U + AH.)</i>",
+            parse_mode="HTML")
+        return
+    lines = [f"🎟 <b>Top conversions Freebet {stake:.0f} €</b>"
+             + (f" ({esc(book)})" if book else " (tous books ANJ)") + "\n"]
+    for i, o in enumerate(opps, 1):
+        lines.append(
+            f"{i}️⃣ <b>{o['rate']:.1f}%</b> → <b>+{o['profit']:.2f} € net</b> ({esc(o['sport'])})\n"
+            f"   🆚 {esc(o['match'])} · <i>{esc(o['market'])}</i>\n"
+            f"   🎟 FB {stake:.0f}€ : <b>{esc(o['fb_sel'])}</b> @ <b>{o['fb_odd']:.2f}</b> chez <b>{esc(o['fb_book'])}</b>\n"
+            f"   🛡 Couv. <b>{o['hedge_stake']:.2f} €</b> : <b>{esc(o['hd_sel'])}</b> @ <b>{o['hd_odd']:.2f}</b> chez <b>{esc(o['hd_book'])}</b>"
+        )
+    await update.message.reply_text("\n\n".join(lines), parse_mode="HTML",
+                                    disable_web_page_preview=True)
+
+
 async def cmd_pause(update: Update, context):
     db.set_setting("paused", "1")
     await update.message.reply_text("⏸ Alertes suspendues. /resume pour reprendre.")
@@ -1780,6 +1825,7 @@ def main():
     app.add_handler(CommandHandler("set", cmd_set, filters=AUTH))
     app.add_handler(CommandHandler("policy", cmd_policy, filters=AUTH))
     app.add_handler(CommandHandler("bet", cmd_bet, filters=AUTH))
+    app.add_handler(CommandHandler("freebet", cmd_freebet, filters=AUTH))
     app.add_handler(CommandHandler("pause", cmd_pause, filters=AUTH))
     app.add_handler(CommandHandler("resume", cmd_resume, filters=AUTH))
     app.add_handler(CommandHandler("restart", cmd_restart, filters=AUTH))

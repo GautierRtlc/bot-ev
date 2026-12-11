@@ -94,6 +94,32 @@ class TestCycle(unittest.TestCase):
         self.assertEqual([r["book"] for r in rows], ["Winamax"])
         self.assertIn("Mystake", rows[0]["others"])
 
+    def test_surebets_ou_and_ah_and_freebet_converter(self):
+        e, got, snaps, _pin = _setup("1")
+        ts = snaps["Mystake"]["k"]["start_ts"]
+        snaps["Mystake"]["k"]["markets"]["ou"] = {160.5: {"over": 2.15, "under": 1.75}}
+        snaps["Winamax"]["k"]["markets"]["ou"] = {160.5: {"over": 1.70, "under": 2.15}}   # inv = 1/2.15+1/2.15 = 0.93 -> +7.5%
+        snaps["Mystake"]["k"]["markets"]["ah"] = {-2.5: {"home": 2.10, "away": 1.80}}
+        snaps["Winamax"]["k"]["markets"]["ah"] = {-2.5: {"home": 1.70, "away": 2.10}}    # inv = 2/2.10 = 0.952 -> +5.0%
+        e._check_surebets("basket", snaps, {"min_surebet": "1.5"}, time.time(), 600, ts + 7200)
+        sbs = [g for g in got if g.get("surebet")]
+        self.assertEqual(len(sbs), 2)
+        self.assertEqual({s["family"] for s in sbs}, {"ou", "ah"})
+        # Freebet converter : Winamax Over 160.5? No, Winamax Under @ 2.15 + Mystake Over @ 2.15 -> (2.15-1)*(1-1/2.15)=61.5%
+        e._last_snaps = {"basket": {
+            "Winamax": {"k": {"home": "Aaa", "away": "Bbb", "nhome": "aaa", "naway": "bbb",
+                              "start_ts": ts, "markets": {"main": {"1": 4.5, "2": 1.2},
+                                                          "ou": {160.5: {"over": 1.70, "under": 2.15}}}}},
+            "Mystake": {"k": {"home": "Aaa", "away": "Bbb", "nhome": "aaa", "naway": "bbb",
+                              "start_ts": ts, "markets": {"main": {"1": 3.5, "2": 1.30},
+                                                          "ou": {160.5: {"over": 2.15, "under": 1.75}}}}},
+        }}
+        fbs = e.find_freebets(target_book="Winamax", stake=20.0, min_rate=60.0)
+        self.assertGreaterEqual(len(fbs), 1)
+        # Top : Winamax '1' @ 4.50 couvert par Mystake '2' @ 1.30 -> (4.5-1)*(1-1/1.3) = 80.77%
+        self.assertAlmostEqual(fbs[0]["rate"], (4.5 - 1) * (1 - 1 / 1.3) * 100, places=2)
+        self.assertAlmostEqual(fbs[0]["profit"], round(20.0 * fbs[0]["rate"] / 100.0, 2), places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -131,6 +131,7 @@ class Engine:
         self._tennis_ou_fetched = 0
         self._dd_alerted = False
         self._budget = float("inf")   # budget d'exposition restant (24 h glissantes)
+        self._last_snaps = {}         # slug -> {book: snap} du dernier cycle (pour /freebet)
 
     # ---------- pinnacle ----------
     def _refresh_pinnacle(self, slugs, tier1=False):
@@ -478,6 +479,7 @@ class Engine:
                                    suffix=suffix, extra=extra)
 
             # surebets inter-books (cotes reelles, profitant des start_ts enrichis)
+            self._last_snaps[slug] = snaps
             self._check_surebets(slug, snaps, s, now, margin, horizon)
         # Purge TTL surebets (>48h) pour permettre la ré-alerte si les cotes reviennent
         _cutoff = time.time() - 172800
@@ -904,6 +906,67 @@ class Engine:
                              pin_odd=best["pin_odd"], alt_line=best.get("alt_line"),
                              pin_limit=best.get("pin_limit"))
 
+    def _group_matches(self, snaps, now, margin, horizon):
+        """Regroupe les matchs identiques entre books (cle Pinnacle ou nom+tier+horaire)."""
+        groups = {}
+        for book, snap in snaps.items():
+            for e in snap.values():
+                ts = e.get("start_ts")
+                if not ts or not (now + margin <= ts <= horizon):
+                    continue
+                nh = e.get("nhome") or scanner.norm(e.get("home", ""))
+                na = e.get("naway") or scanner.norm(e.get("away", ""))
+                gk = e.get("_mkey") or (
+                    f"{nh}|{na}|"
+                    f"{scanner.squad_tier(e.get('home', ''))}|{scanner.squad_tier(e.get('away', ''))}|"
+                    f"{round(ts / 600)}"
+                )
+                groups.setdefault(gk, {})[book] = e
+        return groups
+
+    def _iter_match_markets(self, slug, by_book):
+        """Genere (suf, fam, market_label, keys, choices_by_key) sur main, O/U et AH.
+        choices_by_key : {key: [(odd, book, e, sel_label), ...]}."""
+        ref = next(iter(by_book.values()))
+        draw = scanner.SPORTS[slug]["draw"]
+        main_keys = ("1", "0", "2") if draw else ("1", "2")
+        main_labels = {"1": ref["home"], "0": "Nul", "2": ref["away"]}
+        main_c = {k: [] for k in main_keys}
+        ou_pts, ah_pts = set(), set()
+        for book, e in by_book.items():
+            mk = e.get("markets") or {}
+            for k in main_keys:
+                odd = (mk.get("main") or {}).get(k)
+                if odd:
+                    main_c[k].append((odd, book, e, main_labels[k]))
+            ou_pts.update((mk.get("ou") or {}).keys())
+            if slug != "tennis":   # eviter collision sets vs jeux en tennis
+                ah_pts.update((mk.get("ah") or {}).keys())
+        if all(main_c[k] for k in main_keys):
+            yield "", "main", "Marche principal", main_keys, main_c
+        for pts in sorted(ou_pts):
+            k_o, k_u = f"ou{pts}over", f"ou{pts}under"
+            c_ou = {k_o: [], k_u: []}
+            for book, e in by_book.items():
+                line = ((e.get("markets") or {}).get("ou") or {}).get(pts) or {}
+                if line.get("over"):
+                    c_ou[k_o].append((line["over"], book, e, f"Plus de {pts}"))
+                if line.get("under"):
+                    c_ou[k_u].append((line["under"], book, e, f"Moins de {pts}"))
+            if c_ou[k_o] and c_ou[k_u]:
+                yield f"ou|{pts}", "ou", f"Over/Under {pts}", (k_o, k_u), c_ou
+        for hcap in sorted(ah_pts):
+            k_h, k_a = f"ah{hcap}home", f"ah{hcap}away"
+            c_ah = {k_h: [], k_a: []}
+            for book, e in by_book.items():
+                line = ((e.get("markets") or {}).get("ah") or {}).get(hcap) or {}
+                if line.get("home"):
+                    c_ah[k_h].append((line["home"], book, e, f"{ref['home']} {hcap:+g}"))
+                if line.get("away"):
+                    c_ah[k_a].append((line["away"], book, e, f"{ref['away']} {-hcap:+g}"))
+            if c_ah[k_h] and c_ah[k_a]:
+                yield f"ah|{hcap}", "ah", f"Handicap asiatique {hcap:+g}", (k_h, k_a), c_ah
+
     def _check_surebets(self, slug, snaps, settings, now, margin, horizon):
         try:
             min_sb = float(settings.get("min_surebet", 1.5))
@@ -911,49 +974,80 @@ class Engine:
             min_sb = 1.5
         if min_sb <= 0 or len(snaps) < 2:
             return
-        draw = scanner.SPORTS[slug]["draw"]
-        keys = ("1", "0", "2") if draw else ("1", "2")
-        # regrouper les matchs identiques entre books (cle canonique Pinnacle si disponible, sinon nom+horaire)
-        groups = {}
-        for book, snap in snaps.items():
-            for e in snap.values():
-                ts = e.get("start_ts")
-                if not ts or not (now + margin <= ts <= horizon):
-                    continue
-                gk = e.get("_mkey") or f"{e['nhome']}|{e['naway']}|{round(ts / 600)}"
-                groups.setdefault(gk, {})[book] = e
+        groups = self._group_matches(snaps, now, margin, horizon)
         for gk, by_book in groups.items():
-            if len(by_book) < 2 or gk in self.sb_alerted:
+            if len(by_book) < 2:
                 continue
-            best = {}
-            for book, e in by_book.items():
-                for k in keys:
-                    odd = e["markets"]["main"].get(k)
-                    if odd and (k not in best or odd > best[k][0]):
-                        best[k] = (odd, book, e)
-            if not all(k in best for k in keys):
-                continue
-            inv = sum(1 / best[k][0] for k in keys)
-            if inv >= 1:
-                continue
-            profit = (1 / inv - 1) * 100
-            # Surebet supérieur à 20% est toujours une anomalie de cote (inversion/fausse cote)
-            if profit < min_sb or profit > 20.0 or len({best[k][1] for k in keys}) < 2:
-                continue
-            self.sb_alerted[gk] = time.time()
             ref = next(iter(by_book.values()))
-            labels = {"1": ref["home"], "0": "Nul", "2": ref["away"]}
-            legs = [{"choice": k, "sel": labels[k], "odd": best[k][0],
-                     "book": best[k][1],
-                     "stake_pct": (1 / best[k][0]) / inv * 100,
-                     "deviation": 0, "url": best[k][2].get("url", "")}
-                    for k in keys]
-            self.on_value({
-                "surebet": True, "rencid": 0, "family": "main", "profit": profit,
-                "sport": slug, "match": f"{ref['home']} vs {ref['away']}",
-                "league": "", "market": "Marche principal",
-                "legs": legs, "start": "", "sb_key": gk,
-            })
+            for suf, fam, mlabel, keys, choices in self._iter_match_markets(slug, by_book):
+                sb_key = gk if not suf else f"{gk}|{suf}"
+                if sb_key in self.sb_alerted:
+                    continue
+                best = {k: max(choices[k], key=lambda x: x[0]) for k in keys}
+                inv = sum(1 / best[k][0] for k in keys)
+                if inv >= 1:
+                    continue
+                profit = (1 / inv - 1) * 100
+                # Surebet superieur a 20% est toujours une anomalie de cote (inversion/fausse cote)
+                if profit < min_sb or profit > 20.0 or len({best[k][1] for k in keys}) < 2:
+                    continue
+                self.sb_alerted[sb_key] = time.time()
+                legs = [{"choice": k, "sel": best[k][3], "odd": best[k][0],
+                         "book": best[k][1],
+                         "stake_pct": (1 / best[k][0]) / inv * 100,
+                         "deviation": 0, "url": best[k][2].get("url", "")}
+                        for k in keys]
+                self.on_value({
+                    "surebet": True, "rencid": 0, "family": fam, "profit": profit,
+                    "sport": slug, "match": f"{ref['home']} vs {ref['away']}",
+                    "league": "", "market": mlabel,
+                    "legs": legs, "start": "", "sb_key": sb_key,
+                })
+
+    def find_freebets(self, target_book=None, stake=10.0, min_rate=55.0, limit=5):
+        """Convertisseur Freebet SNR (2 issues : ML 2-voies, O/U, AH) sur le dernier snapshot.
+        Taux (%) = (O_fb - 1) * (1 - 1 / O_hedge) * 100. Retourne les meilleures opportunites."""
+        now = time.time()
+        horizon = now + 72 * 3600
+        fb_books = {target_book} if target_book else set(ANJ_BOOKS)
+        out = []
+        for slug, snaps in (self._last_snaps or {}).items():
+            if len(snaps) < 2:
+                continue
+            margin = 2700 if slug == "tennis" else MATCH_START_MARGIN
+            for _gk, by_book in self._group_matches(snaps, now, margin, horizon).items():
+                if len(by_book) < 2:
+                    continue
+                ref = next(iter(by_book.values()))
+                for _suf, _fam, mlabel, keys, choices in self._iter_match_markets(slug, by_book):
+                    if len(keys) != 2:
+                        continue
+                    k1, k2 = keys
+                    for fb_k, hd_k in ((k1, k2), (k2, k1)):
+                        for odd_fb, bk_fb, e_fb, sel_fb in choices[fb_k]:
+                            if bk_fb not in fb_books or odd_fb < 2.0:
+                                continue
+                            others = [x for x in choices[hd_k] if x[1] != bk_fb]
+                            if not others:
+                                continue
+                            odd_hd, bk_hd, e_hd, sel_hd = max(others, key=lambda x: x[0])
+                            rate = (odd_fb - 1.0) * (1.0 - 1.0 / odd_hd) * 100.0
+                            if not (min_rate <= rate <= 98.0):
+                                continue
+                            out.append({
+                                "sport": slug,
+                                "match": f"{ref['home']} vs {ref['away']}",
+                                "market": mlabel,
+                                "rate": rate,
+                                "profit": round(stake * rate / 100.0, 2),
+                                "hedge_stake": round(stake * (odd_fb - 1.0) / odd_hd, 2),
+                                "fb_book": bk_fb, "fb_odd": odd_fb, "fb_sel": sel_fb,
+                                "fb_url": e_fb.get("url", ""),
+                                "hd_book": bk_hd, "hd_odd": odd_hd, "hd_sel": sel_hd,
+                                "hd_url": e_hd.get("url", ""),
+                            })
+        out.sort(key=lambda x: -x["rate"])
+        return out[:limit]
 
     # ---------- boucle ----------
     def run_forever(self, interval_getter):

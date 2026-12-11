@@ -263,7 +263,7 @@ def read_winamax(sport_slug, force=False):
     to_fetch = [mid for _, mid in to_enrich[:WINA_ENRICH_MAX]]
     if to_fetch:
         from concurrent.futures import ThreadPoolExecutor, as_completed
-        with ThreadPoolExecutor(max_workers=6, thread_name_prefix="wina_enrich") as ex:
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="wina_enrich") as ex:
             futs = {ex.submit(_wina_enrich_match, mid): mid for mid in to_fetch}
             for f in as_completed(futs):
                 mid = futs[f]
@@ -719,6 +719,9 @@ _unibet_cache = {}
 _unibet_lock = threading.Lock()
 UNIBET_TTL = 45
 UNIBET_MAX_COMPS = 15
+_unibet_match_cache = {}
+UNIBET_MATCH_TTL = 60
+UNIBET_ENRICH_MAX = 25
 # sports dont l'ordre/structure des cotes HTML Unibet n'est PAS le simple 1(/N)/2 :
 # hockey (3 issues regl.), rugby (ordre different), foot-us (cotes multiples)
 UNIBET_UNSUPPORTED = {"hockey", "rugby", "foot-us", "hand"}
@@ -840,6 +843,103 @@ def _unibet_start_ts(seg):
         return None
 
 
+def _unibet_parse_match_markets(html_text):
+    """Extrait O/U, AH 2-voies et parsedStart depuis le JSON serverApp-state d'une page match Unibet."""
+    import html as _html
+    import re as _re
+    m = _re.search(r'<script[^>]*id="serverApp-state"[^>]*>(.*?)</script>', html_text, _re.S)
+    if not m:
+        return {}, {}, None
+    raw = (m.group(1).replace("&q;", '"').replace("&s;", "'")
+           .replace("&a;", "&").replace("&l;", "<").replace("&g;", ">"))
+    try:
+        ed = json.loads(_html.unescape(raw)).get("EventsDetail") or {}
+        evs = ed.get("events") or []
+        ev0 = evs[0] if isinstance(evs, list) and evs else None
+    except Exception:
+        return {}, {}, None
+    if not ev0:
+        return {}, {}, None
+    parsed_ts = None
+    if ev0.get("parsedStart"):
+        try:
+            from datetime import datetime as _dt
+            parsed_ts = _dt.fromisoformat(str(ev0["parsedStart"]).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            pass
+    ou_lines, ah_lines = {}, {}
+    ok_periods = {"", "90 mins", "match", "temps reglementaire", "prolongations incluses"}
+    bad_kw = ("mi-temps", "quart", "set", "1st half", "2nd half", "quarter", "equipe")
+    for g in ev0.get("groupedMarkets") or []:
+        for mk in g.get("markets") or []:
+            period = (mk.get("period") or "").strip().lower()
+            if period and period not in ok_periods and any(b in period for b in bad_kw):
+                continue
+            raw_desc = mk.get("description") or ""
+            desc = raw_desc.strip().lower()
+            outs = [o for o in (mk.get("outcomes") or [])
+                    if not o.get("hidden") and not o.get("suspended") and o.get("price")]
+            if len(outs) != 2:
+                continue
+            # ---- Over/Under match complet ----
+            if (desc.startswith("plus / moins") or "total de buts" in desc
+                    or "total de points" in desc or "nombre total" in desc) and " - " not in raw_desc:
+                tmp = {}
+                for o in outs:
+                    odesc = (o.get("description") or "").strip().lower()
+                    mo = _re.match(r"^(plus|moins|over|under)\s+(?:de\s+)?([\d.,]+)$", odesc)
+                    if not mo:
+                        continue
+                    try:
+                        pts = float(mo.group(2).replace(",", "."))
+                        odd = float(str(o["price"]).replace(",", "."))
+                    except ValueError:
+                        continue
+                    if abs(pts * 2) % 2 != 1 or odd <= 1.01:
+                        continue
+                    side = "over" if mo.group(1) in ("plus", "over") else "under"
+                    tmp[side] = (pts, odd)
+                if "over" in tmp and "under" in tmp and tmp["over"][0] == tmp["under"][0]:
+                    pts = tmp["over"][0]
+                    ov, un = tmp["over"][1], tmp["under"][1]
+                    if 1.00 <= (1 / ov + 1 / un) <= 1.25:
+                        ou_lines[pts] = {"over": ov, "under": un}
+            # ---- Asian Handicap 2-voies : 'Face à Face Handicap [-1,5]' ----
+            elif desc.startswith("face à face handicap") or desc.startswith("face a face handicap"):
+                mh = _re.search(r"\[([+-]?[\d.,]+)\]", raw_desc)
+                if not mh:
+                    continue
+                try:
+                    hcap = float(mh.group(1).replace(",", "."))
+                    o1 = float(str(outs[0]["price"]).replace(",", "."))
+                    o2 = float(str(outs[1]["price"]).replace(",", "."))
+                except ValueError:
+                    continue
+                if abs(hcap * 2) % 2 == 1 and o1 > 1.01 and o2 > 1.01:
+                    if 1.00 <= (1 / o1 + 1 / o2) <= 1.25:
+                        ah_lines[hcap] = {"home": o1, "away": o2}
+    return ou_lines, ah_lines, parsed_ts
+
+
+def _unibet_enrich_match(uid, url, force=False):
+    import requests
+    cached = _unibet_match_cache.get(uid)
+    now_ts = time.time()
+    if not force and cached and now_ts - cached["ts"] < UNIBET_MATCH_TTL:
+        return cached["ou"], cached["ah"], cached["start_ts"]
+    ou, ah, pts_ts = {}, {}, None
+    client = cr if cr is not None else requests
+    kwargs = {"impersonate": "chrome124"} if cr is not None else {}
+    try:
+        r = client.get(url, headers={"User-Agent": WINA_UA}, timeout=12, **kwargs)
+        if r.status_code == 200:
+            ou, ah, pts_ts = _unibet_parse_match_markets(r.text)
+    except Exception:
+        pass
+    _unibet_match_cache[uid] = {"ts": time.time(), "ou": ou, "ah": ah, "start_ts": pts_ts}
+    return ou, ah, pts_ts
+
+
 def read_unibet(sport_slug, force=False):
     """Snapshot Unibet : pages SSR (cotes HTML ordonnees 1/N/2). Cache 75 s."""
     import requests
@@ -885,12 +985,48 @@ def read_unibet(sport_slug, force=False):
                 futs = [ex.submit(_fetch_unibet_comp, c) for c in comp_list]
                 for f in as_completed(futs):
                     snap.update(f.result())
+        # Enrichissement O/U sur les matchs les plus proches
+        now_ts = time.time()
+        to_enrich = []
+        for uid, e in snap.items():
+            cm = _unibet_match_cache.get(uid)
+            if cm and now_ts - cm["ts"] < UNIBET_MATCH_TTL:
+                if cm["ou"]:
+                    e["markets"]["ou"] = cm["ou"]
+                if cm.get("ah"):
+                    e["markets"]["ah"] = cm["ah"]
+                if cm["start_ts"] and not e.get("start_ts"):
+                    e["start_ts"] = cm["start_ts"]
+            else:
+                st = e.get("start_ts") or now_ts + 999999
+                if st >= now_ts + 300:
+                    to_enrich.append((st, uid, e["url"]))
+        to_enrich.sort()
+        if to_enrich[:UNIBET_ENRICH_MAX]:
+            with ThreadPoolExecutor(max_workers=4, thread_name_prefix="unibet_ou") as ex:
+                futs = {ex.submit(_unibet_enrich_match, uid, url): uid
+                        for _, uid, url in to_enrich[:UNIBET_ENRICH_MAX]}
+                for f in as_completed(futs):
+                    uid = futs[f]
+                    try:
+                        ou, ah, pts_ts = f.result()
+                        if ou:
+                            snap[uid]["markets"]["ou"] = ou
+                        if ah:
+                            snap[uid]["markets"]["ah"] = ah
+                        if pts_ts and not snap[uid].get("start_ts"):
+                            snap[uid]["start_ts"] = pts_ts
+                    except Exception:
+                        pass
     except Exception:
         log.exception("read_unibet %s", sport_slug)
         return _serve_or_fail(cached, "Unibet", sport_slug)
+    n_ou = sum(1 for e in snap.values() if e["markets"].get("ou"))
+    n_ah = sum(1 for e in snap.values() if e["markets"].get("ah"))
     with _unibet_lock:
         _unibet_cache[sport_slug] = {"ts": time.time(), "snap": snap}
-    log.info("unibet %s : %d matchs lus en direct", sport_slug, len(snap))
+    log.info("unibet %s : %d matchs lus en direct (%d avec O/U, %d avec AH)",
+             sport_slug, len(snap), n_ou, n_ah)
     return snap
 
 
@@ -1243,6 +1379,16 @@ def confirm_book(book, sport_slug, team_dom, team_ext, start_ts, choice, force=F
                 ou = _betclic_enrich_match(mid, url, force=True)
                 if ou:
                     best["markets"]["ou"] = ou
+            except (ValueError, Exception):
+                pass
+        elif book == "Unibet" and url:
+            try:
+                uid = int(url.rsplit("/", 2)[-2])
+                ou, ah, _ = _unibet_enrich_match(uid, url, force=True)
+                if ou:
+                    best["markets"]["ou"] = ou
+                if ah:
+                    best["markets"]["ah"] = ah
             except (ValueError, Exception):
                 pass
     if choice in ("1", "0", "2"):
