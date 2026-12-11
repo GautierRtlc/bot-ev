@@ -37,12 +37,20 @@ MAX_SPREAD = 0.04
 _lock = threading.Lock()
 _series_map = {"ts": 0.0, "data": {}}   # poly_slug -> series_id
 _events_cache = {}                       # sport_slug -> (ts, [parsed_events])
+_down_until = 0.0                        # coupure apres echec reseau (evite 8x10 s d'attente)
 
 
 def _get(path, params=None, timeout=10):
-    r = requests.get(f"{POLY_API}{path}", params=params, headers=HEADERS, timeout=timeout)
-    r.raise_for_status()
-    return r.json()
+    global _down_until
+    if time.time() < _down_until:
+        raise RuntimeError("polymarket cooldown")
+    try:
+        r = requests.get(f"{POLY_API}{path}", params=params, headers=HEADERS, timeout=timeout)
+        r.raise_for_status()
+        return r.json()
+    except Exception:
+        _down_until = time.time() + 120
+        raise
 
 
 def _load_series_map():
