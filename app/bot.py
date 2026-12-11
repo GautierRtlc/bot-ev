@@ -77,7 +77,7 @@ SETTABLE = {"min_ev", "bankroll", "hours", "interval_min", "sports", "max_odds",
             "quiet", "min_surebet", "max_ev", "ou_enabled", "min_liquidity",
             "max_daily_pct", "dd_stop_pct", "policy_mode", "policy_thr", "policy_min_n",
             "probe_mult", "probe_books", "probe_min_ev", "multi_book", "steam_min_move",
-            "smarkets_veto_ev"}
+            "steam_max_move", "smarkets_veto_ev", "poly_veto_ev"}
 
 
 def esc(s):
@@ -1646,7 +1646,8 @@ async def cmd_set(update: Update, context):
     key, value = args
     if key in {"min_ev", "bankroll", "hours", "interval_min", "max_odds", "max_ev",
                "min_liquidity", "max_daily_pct", "dd_stop_pct", "policy_thr", "policy_min_n",
-               "probe_mult", "probe_min_ev", "steam_min_move", "smarkets_veto_ev"}:
+               "probe_mult", "probe_min_ev", "steam_min_move", "steam_max_move",
+               "smarkets_veto_ev", "poly_veto_ev"}:
         try:
             float(value)
         except ValueError:

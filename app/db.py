@@ -29,6 +29,7 @@ DEFAULT_SETTINGS = {
     "policy_min_n": "30",      # obs minimales d'un segment pour se prononcer
     "probe_mult": "0.25",      # multiplicateur de mise des probes (books jamais evalues)
     "steam_min_move": "0.5",   # mouvement Pinnacle minimal (%) requis quand historique dispo (0 = off)
+    "steam_max_move": "15.0",  # plafond de saut Pinnacle (%) : au-dela = marche instable (0 = off)
     "smarkets_veto_ev": "-2.0",  # veto si Smarkets liquide (<4% spread) donne EV < seuil ; -100 = off
     "max_daily_pct": "10",  # exposition max (% bankroll) engagee sur 24 h ; 0 = illimite
     "dd_stop_pct": "25",    # drawdown (% depuis le pic) au-dela duquel plus aucune alerte ; 0 = off

@@ -30,9 +30,11 @@ DEFAULTS = {
     "prior_min_n": 100,         # obs minimales pour considerer un BOOK comme evalue
     "bs_prior_min_n": 40,       # obs minimales (book, sport) pour servir de prior
     "steam_min_move": 0.5,      # mouvement Pinnacle minimal (%) requis (0 = desactive)
+    "steam_max_move": 15.0,     # au-dela : pic d'ouverture instable -> shadow (0 = off)
     "steam_min_n": 15,          # obs minimales d'un segment en regime steam
     "smarkets_veto_ev": -2.0,   # veto si Smarkets liquide donne EV < seuil (-100 = off)
     "smarkets_max_spread": 0.04, # spread max Smarkets pour juger le carnet liquide
+    "poly_veto_ev": -3.0,       # veto si Polymarket liquide donne EV < seuil
 }
 TTL_S = 3600
 
@@ -190,6 +192,9 @@ def decide(table, r, settings=None):
     if steam_min > 0:
         if pm is not None and float(pm) < steam_min:
             return _shadow("no_steam", pin_move=float(pm))
+        steam_max = float(s["steam_max_move"])
+        if steam_max > 0 and pm is not None and float(pm) > steam_max:
+            return _shadow("steam_spike", pin_move=float(pm))
         if pm is None and pm_now is not None and float(pm_now) < -0.5:
             return _shadow("drop_now", pin_move_now=float(pm_now))
         # Consensus cross-books : sans historique Pinnacle (pm is None), si >= 2 autres

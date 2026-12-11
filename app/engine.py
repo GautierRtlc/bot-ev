@@ -12,6 +12,7 @@ Tout ce qui est alerte ici a ete LU CHEZ LE BOOK dans le cycle courant.
 """
 
 import logging
+import random
 import threading
 import re
 import time
@@ -353,6 +354,7 @@ class Engine:
 
         now = time.time()
         self._tennis_ou_fetched = 0
+        self._probe_refresh_budget = 3
         # Lecture en parallele de tous les (book, slug) pour une reactivite maximale
 
         def _fetch_one(b, sl):
@@ -525,11 +527,27 @@ class Engine:
                 if ckey in seen:
                     continue
                 seen.add(ckey)
+                p_val, ev_val, pin_odd_val = c["p"], c["ev"], c["pin_odd"]
+                if (ev_val >= 1.5 and getattr(self, "_probe_refresh_budget", 0) > 0
+                        and pin.get("id")):
+                    self._probe_refresh_budget -= 1
+                    try:
+                        q = scanner.get_pin_quote(slug, e.get("home", ""), e.get("away", ""),
+                                                  e.get("start_ts"), c["choice"], pin_id=pin["id"])
+                        if not q:
+                            continue
+                        if q.get("age") is None or q["age"] <= 30:
+                            ev_new = (q["p"] * c["odd"] - 1) * 100
+                            if ev_new < probe_min:
+                                continue
+                            p_val, ev_val, pin_odd_val = q["p"], ev_new, q["odd"]
+                    except Exception:
+                        pass
                 r = self._payload(slug, book, e, pin, c["market_label"], c["sel"], c["choice"],
-                                  c["odd"], c["p"], c["ev"], 0.0, c["pin_odd"],
+                                  c["odd"], p_val, ev_val, 0.0, pin_odd_val,
                                   c.get("alt_line"), c.get("pin_limit"))
                 r["others"] = self._others(getattr(self, "_odds_by_match", {}), mkey, book, c["choice"])
-                r["pin_move"] = self._pin_move(pin, c["choice"], c["p"])
+                r["pin_move"] = self._pin_move(pin, c["choice"], p_val)
                 if _db.log_probe(r, ckey):
                     self._probe_day = (day, self._probe_day[1] + 1)
             if len(getattr(self, "_probe_seen", ())) > 20000:
@@ -1063,4 +1081,4 @@ class Engine:
                 interval = max(20, int(float(interval_getter())))
             except (TypeError, ValueError):
                 interval = 30
-            time.sleep(max(5, interval - elapsed))
+            time.sleep(max(5, interval - elapsed) + random.uniform(0, 4))
