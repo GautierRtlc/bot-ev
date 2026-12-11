@@ -109,6 +109,22 @@ class TestDecide(unittest.TestCase):
                                       "alt_line": 1, "pin_move": 1.2, "odd": 2.0,
                                       "smarkets_p": 0.48, "smarkets_spread": 0.10, "smarkets_ev": -4.0})
         self.assertEqual(d_ill, "live")
+        # Smarkets spread moyen (0.06) mais desaccord massif (EV -6%) -> veto
+        d_wide, i_wide = policy.decide(tb, {"book": "Mystake", "sport": "foot", "choice": "ou2.5over",
+                                            "alt_line": 1, "pin_move": 1.2, "odd": 2.0,
+                                            "smarkets_p": 0.47, "smarkets_spread": 0.06, "smarkets_ev": -6.0})
+        self.assertEqual(d_wide, "shadow")
+        self.assertEqual(i_wide["reason"], "smarkets_veto")
+        # Polymarket liquide avec EV tres negatif -> veto poly
+        d_poly, i_poly = policy.decide(tb, {"book": "Mystake", "sport": "foot", "choice": "ou2.5over",
+                                            "alt_line": 1, "pin_move": 1.2, "odd": 2.0,
+                                            "poly_p": 0.45, "poly_ev": -10.0})
+        self.assertEqual(d_poly, "shadow")
+        self.assertEqual(i_poly["reason"], "poly_veto")
+        # Polymarket proche de Pinnacle -> pas de veto
+        self.assertEqual(policy.decide(tb, {"book": "Mystake", "sport": "foot", "choice": "ou2.5over",
+                                            "alt_line": 1, "pin_move": 1.2, "odd": 2.0,
+                                            "poly_p": 0.55, "poly_ev": 10.0})[0], "live")
         # Sans pin_move et >=2 autres books >= odd -> shadow (consensus_against)
         d_cons, i_cons = policy.decide(tb, {"book": "Mystake", "sport": "foot", "choice": "ou2.5over",
                                             "alt_line": 1, "odd": 2.0,

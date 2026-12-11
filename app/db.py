@@ -289,7 +289,9 @@ def init():
         cols_al = {r["name"] for r in c.execute("PRAGMA table_info(alert_log)")}
         if cols_al:
             for col, typ in (("margin", "REAL"), ("smarkets_p", "REAL"),
-                             ("smarkets_spread", "REAL"), ("smarkets_ev", "REAL")):
+                             ("smarkets_spread", "REAL"), ("smarkets_ev", "REAL"),
+                             ("poly_p", "REAL"), ("poly_ev", "REAL"),
+                             ("shadow_reason", "TEXT")):
                 if col not in cols_al:
                     c.execute(f"ALTER TABLE alert_log ADD COLUMN {col} {typ}")
 
@@ -867,8 +869,9 @@ def log_alert(r, shadow=0):
                                                pin_odd, pin_id, pin_age_s, pin_unverified,
                                                odd_scan, book_age_s, alt_line, pin_limit, tier, shadow,
                                                others, pin_move, pin_move_now, p_scan, margin,
-                                               smarkets_p, smarkets_spread, smarkets_ev)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                               smarkets_p, smarkets_spread, smarkets_ev,
+                                               poly_p, poly_ev, shadow_reason)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (int(time.time()), r.get("rencid", 0), r.get("choice", ""),
              r.get("sport", ""), r.get("match", "?"), r.get("league", ""),
              sel, r.get("odd", 0), r.get("book", "?"), r.get("p", 0),
@@ -880,7 +883,8 @@ def log_alert(r, shadow=0):
              r.get("pin_limit"), r.get("tier"), int(bool(shadow)),
              json.dumps(r["others"]) if r.get("others") else None,
              r.get("pin_move"), r.get("pin_move_now"), r.get("p_scan"), r.get("margin"),
-             r.get("smarkets_p"), r.get("smarkets_spread"), r.get("smarkets_ev")))
+             r.get("smarkets_p"), r.get("smarkets_spread"), r.get("smarkets_ev"),
+             r.get("poly_p"), r.get("poly_ev"), r.get("shadow_reason")))
 
 
 def policy_rows():

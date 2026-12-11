@@ -34,6 +34,7 @@ import books
 import db
 import engine
 import policy
+import polymarket
 import scanner
 import settle
 import smarkets
@@ -724,6 +725,15 @@ def _refresh_alert_quote(r):
             r["smarkets_ev"] = round((sq["p"] * (r.get("odd") or 0) - 1) * 100, 2)
     except Exception:
         log.debug("smarkets confirm error", exc_info=True)
+    # Confirmation gratuite Polymarket (marches majeurs NBA/NFL/EPL/UCL/UFC)
+    try:
+        pq = polymarket.get_quote(sport, m_parts[0], m_parts[1], ts, r.get("choice"))
+        if pq and pq.get("p"):
+            r["poly_p"] = pq["p"]
+            r["poly_fair"] = pq["fair"]
+            r["poly_ev"] = round((pq["p"] * (r.get("odd") or 0) - 1) * 100, 2)
+    except Exception:
+        log.debug("polymarket confirm error", exc_info=True)
     return True
 
 
@@ -802,6 +812,7 @@ async def send_live_alert(r):
                                           scanner.compute_stake,
                                           probe_mult=float(st.get("probe_mult", 0.25) or 0.25))
         if dec == "shadow":
+            r["shadow_reason"] = info.get("reason")
             db.log_alert(r, shadow=1)       # journalisee : le CLV continue d'etre mesure
             rsn = f" [{info['reason']}]" if info.get("reason") else ""
             log.info("alerte OMBRE%s (segment %s, CLV attendu %s, n=%s, pm=%s) : %s",
@@ -821,6 +832,8 @@ async def send_live_alert(r):
         if r.get("smarkets_p") and r.get("smarkets_spread") is not None and r["smarkets_spread"] <= 0.05:
             note += (f"\n⚖️ <i>Smarkets fair {r['smarkets_fair']:.2f} "
                      f"(EV {r['smarkets_ev']:+.1f}%, spread {r['smarkets_spread']*100:.1f}%)</i>")
+        if r.get("poly_p"):
+            note += f"\n🟣 <i>Polymarket fair {r['poly_fair']:.2f} (EV {r['poly_ev']:+.1f}%)</i>"
         if r.get("others"):
             top_o = sorted(r["others"].items(), key=lambda kv: -kv[1])[:3]
             note += "\n📚 <i>Autres : " + ", ".join(f"{esc(b)} {v:.2f}" for b, v in top_o) + "</i>"
@@ -1786,7 +1799,7 @@ def _build_info():
     un autre dossier), ces dates ne correspondent pas a celles du disque. C'est
     le seul moyen de verifier depuis `docker logs` quel code tourne vraiment."""
     out = []
-    for mod in (db, scanner, books, engine, settle, smarkets):
+    for mod in (db, scanner, books, engine, settle, smarkets, polymarket):
         f = getattr(mod, "__file__", "") or "?"
         try:
             out.append(f"{os.path.basename(f)}={int(os.path.getmtime(f))}")

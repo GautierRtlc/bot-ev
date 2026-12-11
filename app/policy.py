@@ -173,18 +173,32 @@ def decide(table, r, settings=None):
         return "shadow", d
 
     # Veto Smarkets : si le carnet Smarkets est liquide (spread <= smarkets_max_spread)
-    # et contredit franchement Pinnacle (EV Smarkets < smarkets_veto_ev), Pinnacle
-    # est probablement un outlier -> shadow (on continue de mesurer le CLV).
+    # et contredit franchement Pinnacle (EV Smarkets < smarkets_veto_ev), ou meme avec
+    # un spread jusqu'a 8% si le desaccord est massif (EV < -5%), Pinnacle est
+    # probablement un outlier -> shadow (on continue de mesurer le CLV).
     veto_thr = float(s["smarkets_veto_ev"])
     smk_p = r.get("smarkets_p")
     smk_sp = r.get("smarkets_spread")
-    if (veto_thr > -50 and smk_p is not None and smk_sp is not None
-            and float(smk_sp) <= float(s["smarkets_max_spread"])):
+    if veto_thr > -50 and smk_p is not None and smk_sp is not None:
+        sp_f = float(smk_sp)
         smk_ev = r.get("smarkets_ev")
         if smk_ev is None and r.get("odd"):
             smk_ev = (float(smk_p) * float(r["odd"]) - 1) * 100
-        if smk_ev is not None and float(smk_ev) < veto_thr:
-            return _shadow("smarkets_veto", smarkets_ev=float(smk_ev))
+        if smk_ev is not None:
+            ev_f = float(smk_ev)
+            if ((sp_f <= float(s["smarkets_max_spread"]) and ev_f < veto_thr)
+                    or (sp_f <= 0.08 and ev_f < -5.0)):
+                return _shadow("smarkets_veto", smarkets_ev=ev_f)
+
+    # Veto Polymarket : carnet gratuit deja filtre (liquidite >= 1k$, spread <= 4%).
+    # Si son prix implique un EV tres negatif sur notre cote, Pinnacle est isole.
+    poly_thr = float(s["poly_veto_ev"])
+    if poly_thr > -50 and r.get("poly_p") is not None:
+        poly_ev = r.get("poly_ev")
+        if poly_ev is None and r.get("odd"):
+            poly_ev = (float(r["poly_p"]) * float(r["odd"]) - 1) * 100
+        if poly_ev is not None and float(poly_ev) < poly_thr:
+            return _shadow("poly_veto", poly_ev=float(poly_ev))
 
     # Filtre steam : si l'historique Pinnacle montre l'absence de mouvement vers
     # notre selection (pin_move < steam_min), ou une chute immediate au refresh,
