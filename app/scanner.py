@@ -456,6 +456,9 @@ SPORTS = {
     # draw=True (donc aucune alerte value) ; le 1X2 reste utilise pour les
     # surebets entre books, qui ne dependent pas de Pinnacle.
     "rugby":    {"pin_id": (26, 27), "draw": True, "markets": ("1n2",), "ou": False, "ah": False},
+    # esport (CS2) : filtre league_re indispensable car sid=12 melange CS2/Dota2/LoL
+    "cs":       {"pin_id": 12, "draw": False, "markets": ("12",), "ou": False, "ah": False,
+                 "league_re": re.compile(r"\bCS2?\b|Counter-Strike", re.I)},
 }
 
 
@@ -704,20 +707,15 @@ def squad_tier(name: str) -> str:
 
 def choice_group(choice):
     """Groupe logique d'une selection pour le dedup et la detection de doublons :
-    les lignes O/U adjacentes du meme cote (ou166.5over, ou167.5over) sont quasi
-    le meme pari -> 'ouover' / 'ouunder'. Idem pour l'AH : les lignes d'un meme
-    cote (ah-0.5home, ah0.5home) -> 'ahhome' / 'ahaway'. Les selections
-    principales restent elles-memes ('1', '0', '2'). Les paris gardent leur
-    choice exact en base."""
+    - 'ou' : tous les Over/Under d'un match forment UN seul groupe (1 seul O/U par match)
+    - 'side' : victoire seche (1/0/2) + tous les handicaps asiatiques (ah*) forment
+      UN seul groupe (jamais 1N2 + AH ni deux AH sur le meme match).
+    Les paris gardent leur choice exact en base."""
     c = (choice or "").replace("sb:", "").strip()
     if c.startswith("ou"):
-        m = re.match(r"^ou([\d.]+)(over|under)$", c)
-        if m:
-            return f"ou{m.group(2)}"
-    if c.startswith("ah"):
-        m = re.match(r"^ah(-?[\d.]+)(home|away)$", c)
-        if m:
-            return f"ah{m.group(2)}"
+        return "ou"
+    if c.startswith("ah") or c in ("1", "0", "2"):
+        return "side"
     return c
 
 

@@ -16,7 +16,7 @@ DEFAULT_SETTINGS = {
     "bankroll": "300",
     "hours": "96",          # 4 jours : capte les ouvertures de cotes ou les softs dorment
     "interval_min": "1.25",
-    "sports": "foot,basket,tennis,foot-us,mma",  # sports denses et liquides (elimine les sports a 0 match)
+    "sports": "foot,basket,tennis,foot-us,mma,cs",  # sports denses et liquides (+ cs en shadow data)
     "max_odds": "12",
     "max_ev": "0",          # 0 = pas de plafond (les EV 15+ sont la seule tranche a CLV positif, a confirmer)
     "min_liquidity": "0",   # pas de plancher : 4 alertes seulement touchees, sans gain de CLV

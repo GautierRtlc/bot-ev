@@ -1048,7 +1048,7 @@ MYSTAKE_BRAND = 28          # brandID mystake (en clair dans le bundle du site)
 # temps plein" (3 issues temps reglementaire), le 2-voies incl. OT (290) n'est pas
 # offre sur les matchs testes ; hand exclu (258 = 1N2) -> memes exclusions que les
 # books FR reglementaires.
-MYSTAKE_SPORT_IDS = {"foot": 1, "basket": 2, "tennis": 5}
+MYSTAKE_SPORT_IDS = {"foot": 1, "basket": 2, "tennis": 5, "cs": 63}
 # (sportId, marketID principal, {posID: cle}, marketID total, posID over, posID under,
 #  marketID handicap asiatique, posID home AH, posID away AH)
 # verifies via getprematchheadermarketswithsport (idrm=True) et marche ou=True de
@@ -1064,6 +1064,7 @@ MYSTAKE_MARKETS = {
     "foot":   (1, 448, {1: "1", 2: "0", 3: "2"}, 537, 81, 82, 451, 70, 71),
     "basket": (2, 103, {697: "1", 698: "2"}, 140, 717, 718, 135, 715, 716),
     "tennis": (5, 566, {1053: "1", 1054: "2"}, 578, 1077, 1078, None, None, None),
+    "cs":     (63, 3764, {70937: "1", 70976: "2"}, None, None, None, None, None, None),
 }
 # URL de la page match (format confirme par l'utilisateur dans son navigateur) :
 # https://mystake.win/fr/sportsbook/prematch/match/<gameId> — route du site
@@ -1186,19 +1187,20 @@ def read_mystake(sport_slug, force=False):
                 if not all(k in market for k in need):
                     continue
                 ou_lines = {}
-                for p in (ev.get(str(ou_id)) or {}).values():
-                    if not p.get("coef") or p.get("lock") or p.get("h") is None:
-                        continue
-                    try:
-                        pts = float(p["h"])
-                    except (TypeError, ValueError):
-                        continue
-                    if (pts * 2) % 2 != 1:           # demi-lignes only (pas de push)
-                        continue
-                    if p.get("pos") == pos_over:
-                        ou_lines.setdefault(pts, {})["over"] = float(p["coef"])
-                    elif p.get("pos") == pos_under:
-                        ou_lines.setdefault(pts, {})["under"] = float(p["coef"])
+                if ou_id:
+                    for p in (ev.get(str(ou_id)) or {}).values():
+                        if not p.get("coef") or p.get("lock") or p.get("h") is None:
+                            continue
+                        try:
+                            pts = float(p["h"])
+                        except (TypeError, ValueError):
+                            continue
+                        if (pts * 2) % 2 != 1:           # demi-lignes only (pas de push)
+                            continue
+                        if p.get("pos") == pos_over:
+                            ou_lines.setdefault(pts, {})["over"] = float(p["coef"])
+                        elif p.get("pos") == pos_under:
+                            ou_lines.setdefault(pts, {})["under"] = float(p["coef"])
                 ou_lines = {pts: s for pts, s in ou_lines.items()
                             if "over" in s and "under" in s}
                 # handicaps asiatiques : h = handicap du DOMICILE pour les DEUX

@@ -42,6 +42,8 @@ def _run(e, snaps, pin):
         return snaps.get(book, {})
     with mock.patch.object(engine.books, "read_book", side_effect=read), \
             mock.patch.object(engine.scanner, "match_pinnacle", return_value=(pin, 100)), \
+            mock.patch.object(engine.scanner, "get_pin_quote",
+                              return_value={"odd": 2.0, "p": 0.50, "age": 0.0}), \
             mock.patch.object(engine, "BOOKS_ACTIVE", ("Winamax", "Mystake")):
         e._run_cycle()
 
@@ -119,6 +121,24 @@ class TestCycle(unittest.TestCase):
         # Top : Winamax '1' @ 4.50 couvert par Mystake '2' @ 1.30 -> (4.5-1)*(1-1/1.3) = 80.77%
         self.assertAlmostEqual(fbs[0]["rate"], (4.5 - 1) * (1 - 1 / 1.3) * 100, places=2)
         self.assertAlmostEqual(fbs[0]["profit"], round(20.0 * fbs[0]["rate"] / 100.0, 2), places=2)
+
+    def test_one_side_and_one_ou_per_match(self):
+        """Jamais 1N2 + AH ni deux O/U differents sur le meme match."""
+        e, got, snaps, pin = _setup("0")
+        db.set_setting("ou_enabled", "1")
+        pin["ou"] = {
+            150.5: {"p_over": 0.50, "p_under": 0.50, "odd_over": 1.95, "odd_under": 1.95, "main": True},
+            155.5: {"p_over": 0.30, "p_under": 0.70, "odd_over": 3.20, "odd_under": 1.40, "main": False},
+        }
+        pin["ah"] = {-0.5: {"p_home": 0.50, "p_away": 0.50, "odd_home": 1.95, "odd_away": 1.95, "main": True}}
+        snaps["Mystake"]["k"]["markets"]["ou"] = {
+            150.5: {"over": 2.12, "under": 1.75},   # +6% EV
+            155.5: {"over": 1.70, "under": 1.50},   # +5% EV (under)
+        }
+        snaps["Mystake"]["k"]["markets"]["ah"] = {-0.5: {"home": 2.08, "away": 1.80}}  # +4% EV (vs '1' +5% EV)
+        _run(e, snaps, pin)
+        choices = {g["choice"] for g in got}
+        self.assertEqual(choices, {"1", "ou150.5over"})
 
 
 if __name__ == "__main__":

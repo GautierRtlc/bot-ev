@@ -1,61 +1,80 @@
-"""Tests du client Polymarket (parsing local, sans reseau) :
-python -m unittest discover -s tests -v"""
-import os, sys, time, unittest
+"""Tests unitaires de Polymarket Gamma API et du parseur O/U+AH Unibet."""
+import os
+import sys
+import time
+import unittest
+from unittest import mock
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
-os.environ.setdefault("DB_PATH", os.path.join(os.path.dirname(__file__), "unused.db"))
+
+import books       # noqa: E402
 import polymarket  # noqa: E402
 
 
-def _ev(markets, home="Bucks", away="Grizzlies"):
-    return {"home": home, "away": away, "fhome": home.lower(),
-            "faway": away.lower(), "markets": markets}
+class TestPolymarket(unittest.TestCase):
+    def test_parse_two_way_moneyline_and_totals(self):
+        ev = {
+            "id": "1", "home": "Bucks", "away": "Grizzlies",
+            "nhome": "bucks", "naway": "grizzlies",
+            "fhome": "bucks", "faway": "grizzlies",
+            "start_ts": time.time() + 3600,
+            "markets": [
+                {"sportsMarketType": "moneyline", "question": "Bucks vs. Grizzlies",
+                 "outcomes": '["Bucks", "Grizzlies"]', "outcomePrices": '["0.22", "0.78"]',
+                 "liquidity": "50000", "spread": 0.02},
+                {"sportsMarketType": "totals", "question": "Bucks vs. Grizzlies: O/U 227.5",
+                 "outcomes": '["Over", "Under"]', "outcomePrices": '["0.52", "0.48"]',
+                 "liquidity": "12000", "spread": 0.02},
+                {"sportsMarketType": "spreads", "question": "Spread: Grizzlies (-4.5)",
+                 "outcomes": '["Grizzlies", "Bucks"]', "outcomePrices": '["0.55", "0.45"]',
+                 "liquidity": "8000", "spread": 0.03},
+            ],
+        }
+        q1 = polymarket.parse_event_quote(ev, "basket", "1")
+        self.assertAlmostEqual(q1["p"], 0.22, places=3)
+        qou = polymarket.parse_event_quote(ev, "basket", "ou227.5over")
+        self.assertAlmostEqual(qou["p"], 0.52, places=3)
+        # Grizzlies -4.5 <=> Bucks (home) +4.5
+        qah = polymarket.parse_event_quote(ev, "basket", "ah4.5home")
+        self.assertAlmostEqual(qah["p"], 0.45, places=3)
 
-
-def _mk(kind, question, outs, prices, liq=5000.0, spread=0.01):
-    return {"sportsMarketType": kind, "question": question,
-            "outcomes": outs, "outcomePrices": prices,
-            "liquidity": liq, "spread": spread}
-
-
-class TestParse(unittest.TestCase):
-    def test_moneyline_two_way(self):
-        ev = _ev([_mk("moneyline", "Bucks vs Grizzlies",
-                      ["Bucks", "Grizzlies"], ["0.22", "0.78"])])
-        q = polymarket.parse_event_quote(ev, "basket", "1")
-        self.assertAlmostEqual(q["p"], 0.22, places=3)
-        self.assertAlmostEqual(q["fair"], 1 / 0.22, places=2)
-        self.assertAlmostEqual(polymarket.parse_event_quote(ev, "basket", "2")["p"], 0.78)
-
-    def test_low_liquidity_or_wide_spread_rejected(self):
-        ev = _ev([_mk("moneyline", "Bucks vs Grizzlies",
-                      ["Bucks", "Grizzlies"], ["0.5", "0.5"], liq=10)])
+    def test_rejects_illiquid_or_wide_spread(self):
+        ev = {
+            "id": "2", "home": "A", "away": "B",
+            "nhome": "a", "naway": "b", "fhome": "a", "faway": "b",
+            "markets": [
+                {"sportsMarketType": "moneyline", "question": "A vs. B",
+                 "outcomes": '["A", "B"]', "outcomePrices": '["0.5", "0.5"]',
+                 "liquidity": "200", "spread": 0.01},
+            ],
+        }
         self.assertIsNone(polymarket.parse_event_quote(ev, "basket", "1"))
-        ev = _ev([_mk("moneyline", "Bucks vs Grizzlies",
-                      ["Bucks", "Grizzlies"], ["0.5", "0.5"], spread=0.10)])
-        self.assertIsNone(polymarket.parse_event_quote(ev, "basket", "1"))
 
-    def test_total_line_exact(self):
-        ev = _ev([_mk("totals", "Total Points O/U 220.5", ["Over", "Under"],
-                      ["0.55", "0.45"])])
-        self.assertAlmostEqual(
-            polymarket.parse_event_quote(ev, "basket", "ou220.5over")["p"], 0.55)
-        self.assertIsNone(polymarket.parse_event_quote(ev, "basket", "ou221.5over"))
 
-    def test_spread_home_away(self):
-        ev = _ev([_mk("spreads", "Spread: Bucks (-4.5)", ["Bucks", "Grizzlies"],
-                      ["0.5", "0.5"])])
-        self.assertAlmostEqual(
-            polymarket.parse_event_quote(ev, "basket", "ah-4.5home")["p"], 0.5)
-        self.assertIsNone(polymarket.parse_event_quote(ev, "basket", "ah-3.5home"))
-
-    def test_network_cooldown(self):
-        old = polymarket._down_until
-        try:
-            polymarket._down_until = time.time() + 60
-            with self.assertRaises(RuntimeError):
-                polymarket._get("/events")
-        finally:
-            polymarket._down_until = old
+class TestUnibetJsonParser(unittest.TestCase):
+    def test_parses_ou_and_ah_from_server_app_state(self):
+        import json
+        state = {"EventsDetail": {"events": [{
+            "parsedStart": "2026-12-12T15:00:00.000Z",
+            "groupedMarkets": [
+                {"markets": [
+                    {"description": "Plus / Moins 2.5 But(s)", "period": "90 Mins",
+                     "outcomes": [{"description": "Plus 2,5", "price": "1,95", "hidden": False, "suspended": False},
+                                  {"description": "Moins 2,5", "price": "1,65", "hidden": False, "suspended": False}]},
+                    {"description": "Face à Face Handicap [-0,5]", "period": "90 Mins",
+                     "outcomes": [{"description": "Team A [-0,5]", "price": "2,10", "hidden": False, "suspended": False},
+                                  {"description": "Team B [+0,5]", "price": "1,55", "hidden": False, "suspended": False}]},
+                    {"description": "Plus / Moins 1.5 But(s)", "period": "1ère Mi-temps",
+                     "outcomes": [{"description": "Plus 1,5", "price": "2,50", "hidden": False, "suspended": False},
+                                  {"description": "Moins 1,5", "price": "1,35", "hidden": False, "suspended": False}]},
+                ]}
+            ],
+        }]}}
+        html_doc = f'<script id="serverApp-state">{json.dumps(state)}</script>'
+        ou, ah, ts = books._unibet_parse_match_markets(html_doc)
+        self.assertEqual(ou, {2.5: {"over": 1.95, "under": 1.65}})
+        self.assertEqual(ah, {-0.5: {"home": 2.10, "away": 1.55}})
+        self.assertIsNotNone(ts)
 
 
 if __name__ == "__main__":

@@ -97,7 +97,8 @@ def fmt_start(iso):
 
 # ================= alertes =================
 SPORT_EMOJI = {"foot": "⚽", "tennis": "🎾", "basket": "🏀", "hockey": "🏒", "baseball": "⚾",
-               "foot-us": "🏈", "volley": "🏐", "hand": "🤾", "mma": "🥋", "boxe": "🥊", "rugby": "🏉"}
+               "foot-us": "🏈", "volley": "🏐", "hand": "🤾", "mma": "🥋", "boxe": "🥊", "rugby": "🏉",
+               "cs": "🎮"}
 
 def _sel_line_label(choice):
     """Ligne de la selection O/U ou AH telle qu'elle apparait chez Pinnacle

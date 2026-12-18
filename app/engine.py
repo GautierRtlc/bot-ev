@@ -386,12 +386,15 @@ class Engine:
             probe_items = []
 
             for book, snap in snaps.items():
+                league_re = scanner.SPORTS[slug].get("league_re")
                 for e_key, e in snap.items():
                     ts = e.get("start_ts")
                     if ts and not (now + margin <= ts <= horizon):
                         continue
+                    pool_pin = ([g for g in self.pin_games if league_re.search(g.get("league", ""))]
+                                if league_re else self.pin_games)
                     pin, score = scanner.match_pinnacle(
-                        self.pin_games, scanner.SPORTS[slug]["pin_id"],
+                        pool_pin, scanner.SPORTS[slug]["pin_id"],
                         e["home"], e["away"], ts,
                         unique=ts is None)   # ts None -> matching nom seul, candidat unique exige
                     if not pin:

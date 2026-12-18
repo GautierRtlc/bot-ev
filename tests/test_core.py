@@ -86,6 +86,21 @@ class TestNormTennisAndQuote(unittest.TestCase):
         self.assertIsNotNone(q)
         self.assertGreater(q["margin"], 2.0)
 
+    def test_cs_league_filter_excludes_dota(self):
+        lre = scanner.SPORTS["cs"]["league_re"]
+        self.assertTrue(bool(lre.search("CS2 - ESL Challenger League")))
+        self.assertFalse(bool(lre.search("Dota 2 - EPL Masters")))
+
+    def test_choice_group_dedup_side_and_ou(self):
+        cg = scanner.choice_group
+        self.assertEqual(cg("1"), "side")
+        self.assertEqual(cg("0"), "side")
+        self.assertEqual(cg("2"), "side")
+        self.assertEqual(cg("ah-0.5home"), "side")
+        self.assertEqual(cg("ah1.5away"), "side")
+        self.assertEqual(cg("ou2.5over"), "ou")
+        self.assertEqual(cg("ou3.5under"), "ou")
+
 
 def _game(home, away, status_name="STATUS_FINAL", date="2026-11-20T20:00Z", sh=2, sa=1):
     return {"home": home, "away": away, "nhome": scanner.norm(home),
