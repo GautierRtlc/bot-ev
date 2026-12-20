@@ -1027,7 +1027,8 @@ class Engine:
 
     def find_freebets(self, target_book=None, stake=10.0, min_rate=55.0, limit=5):
         """Convertisseur Freebet SNR (2 issues : ML 2-voies, O/U, AH) sur le dernier snapshot.
-        Taux (%) = (O_fb - 1) * (1 - 1 / O_hedge) * 100. Retourne les meilleures opportunites."""
+        Taux (%) = (O_fb - 1) * (1 - 1 / O_hedge) * 100. Retourne les meilleures opportunites.
+        Freebet ET couverture restent sur les books ANJ : Mystake jamais utilise."""
         now = time.time()
         horizon = now + 72 * 3600
         fb_books = {target_book} if target_book else set(ANJ_BOOKS)
@@ -1048,7 +1049,7 @@ class Engine:
                         for odd_fb, bk_fb, e_fb, sel_fb in choices[fb_k]:
                             if bk_fb not in fb_books or odd_fb < 2.0:
                                 continue
-                            others = [x for x in choices[hd_k] if x[1] != bk_fb]
+                            others = [x for x in choices[hd_k] if x[1] in ANJ_BOOKS and x[1] != bk_fb]
                             if not others:
                                 continue
                             odd_hd, bk_hd, e_hd, sel_hd = max(others, key=lambda x: x[0])

@@ -112,15 +112,37 @@ class TestCycle(unittest.TestCase):
             "Winamax": {"k": {"home": "Aaa", "away": "Bbb", "nhome": "aaa", "naway": "bbb",
                               "start_ts": ts, "markets": {"main": {"1": 4.5, "2": 1.2},
                                                           "ou": {160.5: {"over": 1.70, "under": 2.15}}}}},
+            "PMU": {"k": {"home": "Aaa", "away": "Bbb", "nhome": "aaa", "naway": "bbb",
+                          "start_ts": ts, "markets": {"main": {"1": 3.8, "2": 1.35}}}},
             "Mystake": {"k": {"home": "Aaa", "away": "Bbb", "nhome": "aaa", "naway": "bbb",
                               "start_ts": ts, "markets": {"main": {"1": 3.5, "2": 1.30},
                                                           "ou": {160.5: {"over": 2.15, "under": 1.75}}}}},
         }}
         fbs = e.find_freebets(target_book="Winamax", stake=20.0, min_rate=60.0)
         self.assertGreaterEqual(len(fbs), 1)
-        # Top : Winamax '1' @ 4.50 couvert par Mystake '2' @ 1.30 -> (4.5-1)*(1-1/1.3) = 80.77%
-        self.assertAlmostEqual(fbs[0]["rate"], (4.5 - 1) * (1 - 1 / 1.3) * 100, places=2)
+        # Top : Winamax '1' @ 4.50 couvert par PMU '2' @ 1.35 (Mystake exclu) -> 90.74%
+        self.assertEqual(fbs[0]["hd_book"], "PMU")
+        self.assertAlmostEqual(fbs[0]["rate"], (4.5 - 1) * (1 - 1 / 1.35) * 100, places=2)
         self.assertAlmostEqual(fbs[0]["profit"], round(20.0 * fbs[0]["rate"] / 100.0, 2), places=2)
+
+    def test_freebet_hedge_never_uses_mystake(self):
+        """Meme avec la meilleure cote de couverture, Mystake reste exclu du convertisseur."""
+        e, _got, snaps, _pin = _setup("1")
+        ts = snaps["Mystake"]["k"]["start_ts"]
+        def entry(home_odd, away_odd):
+            return {"home": "Aaa", "away": "Bbb", "nhome": "aaa", "naway": "bbb",
+                    "start_ts": ts, "markets": {"main": {"1": home_odd, "2": away_odd}}}
+        e._last_snaps = {"basket": {
+            "Winamax": {"k": entry(4.5, 1.20)},
+            "PMU": {"k": entry(3.8, 1.35)},
+            "Mystake": {"k": entry(3.5, 1.37)},   # meilleure couverture mais offshore -> ignoree
+        }}
+        fbs = e.find_freebets(target_book="Winamax", stake=20.0, min_rate=60.0)
+        self.assertGreaterEqual(len(fbs), 1)
+        self.assertTrue(all(o["hd_book"] != "Mystake" for o in fbs))
+        self.assertTrue(all(o["fb_book"] != "Mystake" for o in fbs))
+        self.assertEqual(fbs[0]["hd_book"], "PMU")
+        self.assertAlmostEqual(fbs[0]["rate"], (4.5 - 1) * (1 - 1 / 1.35) * 100, places=2)
 
     def test_one_side_and_one_ou_per_match(self):
         """Jamais 1N2 + AH ni deux O/U differents sur le meme match."""
