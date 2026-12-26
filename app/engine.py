@@ -364,15 +364,8 @@ class Engine:
 
         snaps_by_slug = {sl: {} for sl in slugs}
         failed_books = set()
-        futs = [self._pool.submit(_fetch_one, b, sl) for sl in slugs for b in BOOKS_ACTIVE]
-        for f in futs:
-            b, sl, snap, fail = f.result()
-            snaps_by_slug[sl][b] = snap
-            if fail:
-                failed_books.add(b)
-        self._update_health(failed_books)
 
-        for slug in slugs:
+        def _process_slug(slug):
             margin = 2700 if slug == "tennis" else MATCH_START_MARGIN
             snaps = snaps_by_slug.get(slug, {})
 
@@ -483,6 +476,33 @@ class Engine:
 
             # snapshots conserves pour le convertisseur freebet (/freebet)
             self._last_snaps[slug] = snaps
+
+        # Traitement par sport des que ses lectures sont toutes terminees :
+        # une alerte n'attend plus les books/sports les plus lents du cycle.
+        from concurrent.futures import FIRST_COMPLETED, wait
+        futs = {self._pool.submit(_fetch_one, b, sl): (sl, b)
+                for sl in slugs for b in BOOKS_ACTIVE}
+        remaining = {sl: len(BOOKS_ACTIVE) for sl in slugs}
+        pending = set(futs)
+        while pending:
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for f in done:
+                sl, b = futs[f]
+                try:
+                    _, _, snap, fail = f.result()
+                except Exception:
+                    log.exception("lecture %s %s", b, sl)
+                    snap, fail = {}, "fail"
+                snaps_by_slug[sl][b] = snap
+                if fail:
+                    failed_books.add(b)
+                remaining[sl] -= 1
+                if remaining[sl] == 0:
+                    try:
+                        _process_slug(sl)
+                    except Exception:
+                        log.exception("traitement %s", sl)
+        self._update_health(failed_books)
         self.last_cycle = datetime.now(timezone.utc)
         # battement de coeur : prouve depuis bot.log que la boucle avance, avec
         # la duree du cycle (une duree qui explose annonce un blocage) et le

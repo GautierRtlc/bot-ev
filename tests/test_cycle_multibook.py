@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -80,6 +81,49 @@ class TestCycle(unittest.TestCase):
         _run(e, snaps, pin)
         # mise pleine 1.5 > 1.05 : l'ancien test refusait les DEUX ; la part (1.0) passe pour la 1re
         self.assertEqual(len(got), 1)
+
+    def test_sport_is_processed_as_soon_as_its_books_finish(self):
+        """Un sport rapide alerte sans attendre la lecture lente d'un autre sport."""
+        db.reset_all()
+        db.set_setting("sports", "basket,tennis")
+        db.set_setting("multi_book", "1")
+        db.set_setting("min_ev", "2.0")
+        start = datetime.now(timezone.utc) + timedelta(hours=5)
+        iso = start.strftime("%Y-%m-%dT%H:%M:%SZ")
+        pin = {"id": 7, "home": "Aaa", "away": "Bbb", "nhome": "aaa", "naway": "bbb",
+               "league": "L", "start": iso, "margin": 2.0,
+               "probs": {"1": 0.50, "2": 0.50}, "pin_odds": {"1": 2.0, "2": 2.0},
+               "ou": {}, "ah": {}}
+        basket = {"Mystake": {"k": {"home": "Aaa", "away": "Bbb", "start_ts": start.timestamp(),
+                                    "markets": {"main": {"1": 2.10, "2": 1.80}}}},
+                  "Winamax": {"k": {"home": "Aaa", "away": "Bbb", "start_ts": start.timestamp(),
+                                    "markets": {"main": {"1": 2.07, "2": 1.80}}}}}
+        slow_done = [False]
+        release = threading.Event()
+        early = []
+
+        def on_value(_r):
+            early.append(not slow_done[0])
+            release.set()
+
+        def read(book, slug, force=False):
+            if slug == "tennis" and book == "Mystake":
+                release.wait(timeout=2.0)   # ancien code : attendu jusqu'au timeout
+                slow_done[0] = True
+                return {}
+            return basket.get(book, {}) if slug == "basket" else {}
+
+        e = engine.Engine(on_value=on_value, get_settings=db.all_settings)
+        e.pin_games = [pin]
+        e.pin_loaded_at = time.time()
+        with mock.patch.object(engine.books, "read_book", side_effect=read), \
+                mock.patch.object(engine.scanner, "match_pinnacle", return_value=(pin, 100)), \
+                mock.patch.object(engine.scanner, "get_pin_quote",
+                                  return_value={"odd": 2.0, "p": 0.50, "age": 0.0}), \
+                mock.patch.object(engine, "BOOKS_ACTIVE", ("Winamax", "Mystake")):
+            e._run_cycle()
+        self.assertTrue(early)
+        self.assertTrue(any(early))
 
     def test_disabled_gives_only_best_book(self):
         e, got, snaps, pin = _setup("0")
