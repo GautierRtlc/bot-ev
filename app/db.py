@@ -137,17 +137,6 @@ def init():
             tier INTEGER, ckey TEXT UNIQUE, others TEXT, pin_move REAL, pin_move_now REAL,
             p_scan REAL
         );
-        -- Collecte 'ombre' : cote de l'AUTRE cote d'un marche a 2 issues chez les books
-        -- francais, lue au moment d'une alerte Mystake. Le CLV de ce pari se calcule
-        -- hors ligne : CLV_opp = fb_odd * (1 - 1/closing_fair) - 1 (closing_fair = cloture de
-        -- la selection SOURCE dans alert_log ; marche a 2 issues => proba opposee = 1 - p_close).
-        CREATE TABLE IF NOT EXISTS fade_log (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            created_at INTEGER NOT NULL,
-            match TEXT, start_iso TEXT, sport TEXT,
-            src_choice TEXT, src_book TEXT, src_odd REAL, p_src REAL,
-            opp_choice TEXT, fb_book TEXT, fb_odd REAL, pin_opp_odd REAL
-        );
         """)
         for k, v in DEFAULT_SETTINGS.items():
             c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
@@ -296,7 +285,6 @@ def init():
         if cols_al:
             for col, typ in (("margin", "REAL"), ("smarkets_p", "REAL"),
                              ("smarkets_spread", "REAL"), ("smarkets_ev", "REAL"),
-                             ("poly_p", "REAL"), ("poly_ev", "REAL"),
                              ("shadow_reason", "TEXT")):
                 if col not in cols_al:
                     c.execute(f"ALTER TABLE alert_log ADD COLUMN {col} {typ}")
@@ -876,8 +864,8 @@ def log_alert(r, shadow=0):
                                                odd_scan, book_age_s, alt_line, pin_limit, tier, shadow,
                                                others, pin_move, pin_move_now, p_scan, margin,
                                                smarkets_p, smarkets_spread, smarkets_ev,
-                                               poly_p, poly_ev, shadow_reason)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                               shadow_reason)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (int(time.time()), r.get("rencid", 0), r.get("choice", ""),
              r.get("sport", ""), r.get("match", "?"), r.get("league", ""),
              sel, r.get("odd", 0), r.get("book", "?"), r.get("p", 0),
@@ -890,7 +878,7 @@ def log_alert(r, shadow=0):
              json.dumps(r["others"]) if r.get("others") else None,
              r.get("pin_move"), r.get("pin_move_now"), r.get("p_scan"), r.get("margin"),
              r.get("smarkets_p"), r.get("smarkets_spread"), r.get("smarkets_ev"),
-             r.get("poly_p"), r.get("poly_ev"), r.get("shadow_reason")))
+             r.get("shadow_reason")))
 
 
 def policy_rows():
@@ -918,17 +906,6 @@ def log_probe(r, ckey):
              r.get("tier"), ckey,
              json.dumps(r["others"]) if r.get("others") else None, r.get("pin_move")))
         return cur.rowcount > 0
-
-
-def log_fade(r):
-    with conn() as c:
-        c.execute("INSERT INTO fade_log(created_at, match, start_iso, sport, src_choice, "
-                  "src_book, src_odd, p_src, opp_choice, fb_book, fb_odd, pin_opp_odd) "
-                  "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                  (int(time.time()), r.get("match"), r.get("start_iso"), r.get("sport"),
-                   r.get("src_choice"), r.get("src_book"), r.get("src_odd"), r.get("p_src"),
-                   r.get("opp_choice"), r.get("fb_book"), r.get("fb_odd"),
-                   r.get("pin_opp_odd")))
 
 
 # une alerte annulee n'est ecrite qu'une fois par (cle, raison) et par fenetre :
@@ -965,23 +942,6 @@ def log_skip(r, reason):
     except Exception:
         pass
 
-
-def alerts_needing_survival():
-    """Alertes de plus de 2 min sans verdict de durabilite (fenetre 2-20 min).
-
-    `choice` vide/NULL = alerte ancienne : aucun verdict possible,
-    on l'exclut de la fenetre (sinon elle serait relue a chaque minute)."""
-    now = int(time.time())
-    with conn() as c:
-        return [dict(r) for r in c.execute(
-            "SELECT * FROM alert_log WHERE alive_2min IS NULL "
-            "AND COALESCE(choice, '') != '' "
-            "AND created_at <= ? AND created_at > ?", (now - 120, now - 1200))]
-
-def set_survival(alert_id, odd_2min, alive):
-    with conn() as c:
-        c.execute("UPDATE alert_log SET odd_2min=?, alive_2min=? WHERE id=?",
-                  (odd_2min, 1 if alive else 0, alert_id))
 
 def survival_summary_by(dimension):
     """Taux de survie a 2 min, ventile (sport / market / book / ev_bucket)."""

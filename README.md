@@ -26,10 +26,8 @@ Chaque alerte est donc classee selon le CLV OBSERVE de son segment (book x sport
 - 🟢 `live` : CLV attendu (shrinkage bayesien) >= `policy_thr` -> alerte, mise = Kelly 1/4 sur ce CLV.
 - 🧪 `probe` : segment/book sans historique -> alerte a mise reduite (`probe_mult`) pour apprendre.
 - ⚪ `shadow` : non envoyee mais journalisee (`alert_log.shadow=1`) : le CLV continue d'etre mesure.
-Reglages : `/set policy_mode off|strict|explore`, `policy_thr`, `policy_min_n`, `probe_mult`. `/policy` affiche l'etat.
-Collecte 'autre cote' (`fade_log`) : pour les alertes Mystake a 2 issues, la cote de l'autre cote chez
-les books francais est journalisee ; `python tools/policy_report.py --fade` en donne le CLV reel.
-Suivi hebdo : `python tools/policy_report.py --db data/bets.db --fade`.
+Reglages : `/set policy_mode off|strict|explore`, `policy_thr`, `policy_lcb_k`, `policy_min_n`, `probe_mult`. `/policy` affiche l'etat.
+Suivi hebdo : `python tools/policy_report.py --db data/bets.db`.
 
 ## [probe-anj] Collecte silencieuse des books ANJ
 

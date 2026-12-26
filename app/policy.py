@@ -35,7 +35,6 @@ DEFAULTS = {
     "steam_min_n": 15,          # obs minimales d'un segment en regime steam
     "smarkets_veto_ev": -2.0,   # veto si Smarkets liquide donne EV < seuil (-100 = off)
     "smarkets_max_spread": 0.04, # spread max Smarkets pour juger le carnet liquide
-    "poly_veto_ev": -3.0,       # veto si Polymarket liquide donne EV < seuil
 }
 TTL_S = 3600
 
@@ -190,11 +189,6 @@ def decide(table, r, settings=None):
             if ((sp_f <= float(s["smarkets_max_spread"]) and ev_f < veto_thr)
                     or (sp_f <= 0.08 and ev_f < -5.0)):
                 return _shadow("smarkets_veto", smarkets_ev=ev_f)
-
-    # Veto Polymarket (marches liquides >= $1k, spread <= 4% deja filtres)
-    if r.get("poly_p") is not None and r.get("poly_ev") is not None:
-        if float(r["poly_ev"]) < float(s["poly_veto_ev"]):
-            return _shadow("poly_veto", poly_ev=float(r["poly_ev"]))
 
     # Filtre steam : si l'historique Pinnacle montre l'absence de mouvement vers
     # notre selection (pin_move < steam_min), ou une chute immediate au refresh,

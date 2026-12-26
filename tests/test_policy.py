@@ -115,16 +115,6 @@ class TestDecide(unittest.TestCase):
                                             "smarkets_p": 0.47, "smarkets_spread": 0.06, "smarkets_ev": -6.0})
         self.assertEqual(d_wide, "shadow")
         self.assertEqual(i_wide["reason"], "smarkets_veto")
-        # Polymarket liquide avec EV tres negatif -> veto poly
-        d_poly, i_poly = policy.decide(tb, {"book": "Mystake", "sport": "foot", "choice": "ou2.5over",
-                                            "alt_line": 1, "pin_move": 1.2, "odd": 2.0,
-                                            "poly_p": 0.45, "poly_ev": -10.0})
-        self.assertEqual(d_poly, "shadow")
-        self.assertEqual(i_poly["reason"], "poly_veto")
-        # Polymarket proche de Pinnacle -> pas de veto
-        self.assertEqual(policy.decide(tb, {"book": "Mystake", "sport": "foot", "choice": "ou2.5over",
-                                            "alt_line": 1, "pin_move": 1.2, "odd": 2.0,
-                                            "poly_p": 0.55, "poly_ev": 10.0})[0], "live")
         # Sans pin_move et >=2 autres books >= odd -> shadow (consensus_against)
         d_cons, i_cons = policy.decide(tb, {"book": "Mystake", "sport": "foot", "choice": "ou2.5over",
                                             "alt_line": 1, "odd": 2.0,
@@ -151,16 +141,13 @@ class TestStake(unittest.TestCase):
 
 
 class TestDbPolicy(unittest.TestCase):
-    def test_shadow_and_fade_roundtrip(self):
+    def test_shadow_roundtrip(self):
         db.reset_all()
         r = {"match": "A vs B", "choice": "1", "sport": "basket", "book": "Mystake",
              "odd": 2.0, "p": .5, "ev": 3.0, "start": "2026-12-01T10:00:00Z"}
         db.log_alert(r, shadow=1)
-        db.log_fade({"match": "A vs B", "sport": "basket", "src_choice": "1", "src_book": "Mystake",
-                     "src_odd": 2.0, "p_src": .5, "opp_choice": "2", "fb_book": "Betclic", "fb_odd": 1.9})
         with db.conn() as c:
             self.assertEqual(c.execute("SELECT shadow FROM alert_log").fetchone()[0], 1)
-            self.assertEqual(c.execute("SELECT COUNT(*) FROM fade_log").fetchone()[0], 1)
         self.assertEqual(db.policy_rows(), [])      # pas de CLV encore
 
 

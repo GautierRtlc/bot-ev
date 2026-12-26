@@ -34,7 +34,6 @@ import books
 import db
 import engine
 import policy
-import polymarket
 import scanner
 import settle
 import smarkets
@@ -91,7 +90,7 @@ SETTABLE = {"min_ev", "bankroll", "hours", "interval_min", "sports", "max_odds",
             "quiet", "max_ev", "ou_enabled", "min_liquidity",
             "max_daily_pct", "dd_stop_pct", "policy_mode", "policy_thr", "policy_lcb_k",
             "policy_min_n", "probe_mult", "probe_min_stake", "probe_books", "probe_min_ev",
-            "multi_book", "steam_min_move", "steam_max_move", "smarkets_veto_ev", "poly_veto_ev"}
+            "multi_book", "steam_min_move", "steam_max_move", "smarkets_veto_ev"}
 
 
 def esc(s):
@@ -327,40 +326,6 @@ def _dump_stacks():
         log.warning("piles des threads ecrites dans %s", path)
     except Exception:
         log.exception("dump stacks")
-
-
-async def survival_loop(app):
-    """2 min apres chaque alerte : re-lit la cote REELLE chez le book (snapshot frais).
-    'Vivante' = la cote offre encore un EV >= 1% sur la proba de l'alerte."""
-    while True:
-        await asyncio.sleep(60)
-        try:
-            for a in db.alerts_needing_survival():
-                try:
-                    # les vieilles alertes peuvent avoir choice NULL : sans ce
-                    # garde-fou la boucle plantait 6 fois par minute et ne
-                    # rendait jamais de verdict (donc les relisait sans fin)
-                    choice = a.get("choice") or ""
-                    if choice.startswith("sb:") or (
-                            choice not in ("1", "0", "2")
-                            and not choice.startswith(("ou", "ah"))):
-                        continue
-                    if a["book"] not in engine.BOOKS_ACTIVE:
-                        continue
-                    dom, _, ext = a["match"].partition(" vs ")
-                    fresh, _url = await asyncio.to_thread(
-                        books.confirm_book, a["book"], a.get("sport", "foot"),
-                        dom, ext, None, choice)
-                    await asyncio.sleep(0.5)
-                    if fresh is None:
-                        db.set_survival(a["id"], None, False)   # cote retiree = morte
-                        continue
-                    residual_ev = a["p"] * fresh - 1 if a.get("p") else 0
-                    db.set_survival(a["id"], fresh, residual_ev >= 0.01)
-                except Exception:
-                    log.exception("survival d'une alerte (book muet ?)")
-        except Exception:
-            log.exception("survival_loop")
 
 
 async def _capture_clv(table, b, now_ts):
@@ -724,15 +689,6 @@ def _refresh_alert_quote(r):
             r["smarkets_ev"] = round((sq["p"] * (r.get("odd") or 0) - 1) * 100, 2)
     except Exception:
         log.debug("smarkets confirm error", exc_info=True)
-    # Confirmation gratuite Polymarket (marches majeurs NBA/NFL/EPL/UCL/UFC)
-    try:
-        pq = polymarket.get_quote(sport, m_parts[0], m_parts[1], ts, r.get("choice"))
-        if pq and pq.get("p"):
-            r["poly_p"] = pq["p"]
-            r["poly_fair"] = pq["fair"]
-            r["poly_ev"] = round((pq["p"] * (r.get("odd") or 0) - 1) * 100, 2)
-    except Exception:
-        log.debug("polymarket confirm error", exc_info=True)
     return True
 
 
@@ -742,34 +698,6 @@ def _steam_min_setting():
 
 
 POLICY = policy.Cache(db.policy_rows, steam_getter=_steam_min_setting)
-
-
-def _fade_collect(r):
-    """Mode OMBRE : pour une alerte Mystake a 2 issues, lit chez les books francais la
-    cote de l'AUTRE cote (meme ligne) et la journalise. Aucune alerte, aucune mise.
-    Le CLV de ce pari se calcule hors ligne avec la cloture deja capturee."""
-    try:
-        if r.get("book") != "Mystake":
-            return
-        draw = scanner.SPORTS[r["sport"]]["draw"]
-        opp = policy.opposite_choice(r.get("choice"), draw)
-        if not opp or not r.get("p"):
-            return
-        dom, ext = r["match"].split(" vs ", 1)
-        start_ts = r.get("start_ts")
-        if not start_ts:
-            start_ts = datetime.fromisoformat(r["start"].replace("Z", "+00:00")).timestamp()
-        for bk in engine.BOOKS_ACTIVE:
-            if bk == "Mystake":
-                continue
-            odd, _url = books.confirm_book(bk, r["sport"], dom, ext, start_ts, opp)
-            if odd:
-                db.log_fade({"match": r["match"], "start_iso": r.get("start"),
-                             "sport": r["sport"], "src_choice": r["choice"],
-                             "src_book": r["book"], "src_odd": r["odd"], "p_src": r["p"],
-                             "opp_choice": opp, "fb_book": bk, "fb_odd": odd})
-    except Exception:
-        log.exception("fade_collect (non bloquant)")
 
 
 async def send_live_alert(r):
@@ -806,7 +734,6 @@ async def send_live_alert(r):
             log.info("alerte OMBRE%s (segment %s, CLV attendu %s, n=%s, pm=%s) : %s",
                      rsn, info.get("key"), None if info.get("post") is None else f"{info['post']:+.1f}%",
                      info.get("n"), r.get("pin_move"), r.get("match", "?"))
-            await asyncio.to_thread(_fade_collect, r)
             return
         if dec == "probe":
             note = ("\n🧪 <i>Probe : segment/book sans historique, mise réduite "
@@ -820,8 +747,6 @@ async def send_live_alert(r):
         if r.get("smarkets_p") and r.get("smarkets_spread") is not None and r["smarkets_spread"] <= 0.05:
             note += (f"\n⚖️ <i>Smarkets fair {r['smarkets_fair']:.2f} "
                      f"(EV {r['smarkets_ev']:+.1f}%, spread {r['smarkets_spread']*100:.1f}%)</i>")
-        if r.get("poly_p"):
-            note += f"\n🟣 <i>Polymarket fair {r['poly_fair']:.2f} (EV {r['poly_ev']:+.1f}%)</i>"
         if r.get("others"):
             top_o = sorted(r["others"].items(), key=lambda kv: -kv[1])[:3]
             note += "\n📚 <i>Autres : " + ", ".join(f"{esc(b)} {v:.2f}" for b, v in top_o) + "</i>"
@@ -850,8 +775,6 @@ async def send_live_alert(r):
                                         book=esc(r.get("book", "?")),
                                         pin_url=r.get("pin_url")))
         db.log_alert(r)   # journal pour le suivi CLV (defensif aussi, #10)
-        if r.get("book") == "Mystake":
-            await asyncio.to_thread(_fade_collect, r)
         log.info("alerte: %s %s EV %.1f%% chez %s",
                  r.get("match", "?"), r.get("sel") or r.get("choice") or "?",
                  r.get("ev", 0), r.get("book", "?"))
@@ -1590,12 +1513,10 @@ async def cmd_policy(update: Update, context):
         n_live, n_sh = c.execute("SELECT SUM(COALESCE(shadow,0)=0), SUM(COALESCE(shadow,0)=1) "
                                  "FROM alert_log WHERE created_at > ?",
                                  (int(time.time()) - 86400,)).fetchone()
-        n_fade = c.execute("SELECT COUNT(*) FROM fade_log").fetchone()[0]
     msg = (f"<b>Politique</b> : mode <code>{esc(str(st.get('policy_mode')))}</code>, "
            f"seuil {st.get('policy_thr')}%, n min {st.get('policy_min_n')}, "
            f"steam ≥ {steam_thr:.1f}%\n"
-           f"24 h : {n_live or 0} alertes envoyées, {n_sh or 0} en ombre ; "
-           f"{n_fade} lignes de collecte 'autre côté'.\n\n"
+           f"24 h : {n_live or 0} alertes envoyées, {n_sh or 0} en ombre.\n\n"
            + ("\n".join(rows[:30]) or "Pas encore de segment avec n ≥ 10.")
            + "\n\n🟢 live · 🧪 probe · ⚪ ombre · 🚀 régime steam")
     await update.message.reply_text(msg[:4000], parse_mode="HTML")
@@ -1638,7 +1559,7 @@ async def cmd_set(update: Update, context):
     if key in {"min_ev", "bankroll", "hours", "interval_min", "max_odds", "max_ev",
                "min_liquidity", "max_daily_pct", "dd_stop_pct", "policy_thr", "policy_lcb_k",
                "policy_min_n", "probe_mult", "probe_min_stake", "probe_min_ev",
-               "steam_min_move", "steam_max_move", "smarkets_veto_ev", "poly_veto_ev"}:
+               "steam_min_move", "steam_max_move", "smarkets_veto_ev"}:
         try:
             fval = float(value)
         except ValueError:
@@ -1781,7 +1702,6 @@ async def post_init(app):
     _BG_TASKS.clear()
     _BG_TASKS.extend([
         asyncio.create_task(engine_loop(app)),
-        asyncio.create_task(survival_loop(app)),
         asyncio.create_task(clv_loop(app)),
         asyncio.create_task(daily_summary_loop(app)),
         asyncio.create_task(auto_settle_loop(app)),
@@ -1810,7 +1730,7 @@ def _build_info():
     un autre dossier), ces dates ne correspondent pas a celles du disque. C'est
     le seul moyen de verifier depuis `docker logs` quel code tourne vraiment."""
     out = []
-    for mod in (db, scanner, books, engine, settle, smarkets, polymarket):
+    for mod in (db, scanner, books, engine, settle, smarkets):
         f = getattr(mod, "__file__", "") or "?"
         try:
             out.append(f"{os.path.basename(f)}={int(os.path.getmtime(f))}")
