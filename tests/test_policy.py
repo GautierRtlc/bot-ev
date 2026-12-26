@@ -150,6 +150,33 @@ class TestDbPolicy(unittest.TestCase):
             self.assertEqual(c.execute("SELECT shadow FROM alert_log").fetchone()[0], 1)
         self.assertEqual(db.policy_rows(), [])      # pas de CLV encore
 
+    def test_policy_rows_include_alert_level_probes_without_duplicates(self):
+        db.reset_all()
+        db.set_setting("min_ev", "2.0")
+        db.log_alert({"match": "A vs B", "choice": "1", "sport": "basket", "book": "Unibet",
+                      "odd": 2.0, "p": .5, "ev": 3.0, "start": "2026-12-01T10:00:00Z"})
+        with db.conn() as c:
+            c.execute("UPDATE alert_log SET clv=1.5, clv_late=0")
+            ins = ("INSERT INTO probe_log(created_at, match, start_iso, sport, choice, book, "
+                   "ev, clv, clv_late, alt_line) VALUES (?,?,?,?,?,?,?,?,?,?)")
+            # candidat ANJ masque par le multi-book, au niveau alerte -> inclus
+            c.execute(ins, (1, "C vs D", "2026-12-01T12:00:00Z", "basket", "1", "Unibet",
+                            2.5, 2.0, 0, 0))
+            # meme pari que l'alerte -> pas de doublon
+            c.execute(ins, (1, "A vs B", "2026-12-01T10:00:00Z", "basket", "1", "Unibet",
+                            3.0, 1.5, 0, 0))
+            # sous min_ev -> exclu (population differente)
+            c.execute(ins, (1, "E vs F", "2026-12-01T14:00:00Z", "basket", "1", "Unibet",
+                            1.0, -5.0, 0, 0))
+            # CLV tardif -> exclu
+            c.execute(ins, (1, "G vs H", "2026-12-01T16:00:00Z", "basket", "1", "Unibet",
+                            2.5, 4.0, 1, 0))
+        rows = db.policy_rows()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(sorted(round(r["clv"], 1) for r in rows), [1.5, 2.0])
+        tb = policy.build_table(rows)
+        self.assertEqual(tb["book"]["Unibet"]["n"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

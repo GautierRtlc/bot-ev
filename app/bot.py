@@ -1576,7 +1576,7 @@ async def cmd_set(update: Update, context):
         value = f"{db.set_bankroll(value):.2f}"   # recale aussi l'ancrage de coherence
     else:
         db.set_setting(key, value)
-    if key in {"policy_thr", "policy_min_n", "steam_min_move"}:
+    if key in {"policy_thr", "policy_min_n", "steam_min_move", "min_ev"}:
         POLICY.ts = 0
     old_txt = str(old) if old not in (None, "") else "(non defini)"
     await update.message.reply_text(f"✅ {key} : {old_txt} → {value}")

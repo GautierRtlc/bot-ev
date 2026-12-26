@@ -875,11 +875,34 @@ def log_alert(r, shadow=0):
 
 
 def policy_rows():
-    """Lignes servant a estimer le CLV par segment (alertes live ET shadow)."""
+    """Lignes servant a estimer le CLV par segment (alertes live ET shadow).
+
+    Inclut aussi les candidats ANJ de probe_log au niveau alerte (ev >= min_ev) :
+    le flux multi-book n'en retient qu'un par selection, donc sans eux les books
+    ANJ n'accumuleraient jamais assez d'observations pour etre evalues. Les
+    probes sous min_ev sont ecartees (population differente, CLV biaise)."""
     with conn() as c:
+        row = c.execute("SELECT value FROM settings WHERE key='min_ev'").fetchone()
+        try:
+            min_ev = float(row["value"]) if row and row["value"] not in (None, "") else 2.0
+        except (TypeError, ValueError):
+            min_ev = 2.0
         return [dict(r) for r in c.execute(
-            "SELECT book, sport, choice, alt_line, clv, pin_move, pin_move_now, ev "
-            "FROM alert_log WHERE clv IS NOT NULL AND COALESCE(clv_late, 0) = 0")]
+            """SELECT book, sport, choice, alt_line, clv, pin_move, pin_move_now, ev
+               FROM alert_log WHERE clv IS NOT NULL AND COALESCE(clv_late, 0) = 0
+               UNION ALL
+               SELECT p.book, p.sport, p.choice, p.alt_line, p.clv, p.pin_move,
+                      p.pin_move_now, p.ev
+               FROM probe_log p
+               WHERE p.clv IS NOT NULL AND COALESCE(p.clv_late, 0) = 0
+                 AND p.ev >= ?
+                 AND NOT EXISTS (
+                     SELECT 1 FROM alert_log a
+                     WHERE a.book = p.book AND a.match = p.match
+                       AND a.choice = p.choice
+                       AND COALESCE(a.start_iso, '') = COALESCE(p.start_iso, '')
+                       AND a.clv IS NOT NULL AND COALESCE(a.clv_late, 0) = 0
+                 )""", (min_ev,))]
 
 
 def log_probe(r, ckey):
