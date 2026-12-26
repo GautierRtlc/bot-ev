@@ -5,8 +5,7 @@ Boucle principale (par cycle, ~60-90 s) :
   1. snapshot de chaque book migre (Winamax, PMU) pour chaque sport actif
   2. matching book <-> Pinnacle (nom + horaire), probas Shin en memoire
   3. EV par selection sur les COTES REELLES ; alerte si >= min_ev (dedup match/book)
-  4. surebets inter-books sur les cotes reelles
-  5. Pinnacle rafraichi toutes les PIN_REFRESH_S (2 min)
+  4. Pinnacle rafraichi toutes les PIN_REFRESH_S (2 min)
 
 Tout ce qui est alerte ici a ete LU CHEZ LE BOOK dans le cycle courant.
 """
@@ -103,7 +102,6 @@ class Engine:
         # ckey -> ts de fin : alertes annulees a l'envoi (value disparue) qu'on
         # ne veut pas re-tenter tout de suite (voir release())
         self._cooldown = {}
-        self.sb_alerted = {}   # gk -> ts (purge TTL 48h)
         # persistance du dedup (survit aux redemarrages via la table alerted_matches)
         try:
             import db as _db
@@ -407,7 +405,7 @@ class Engine:
                         pin_ts = scanner.parse_pin_start(pin.get("start"))
                         if not pin_ts or not (now + margin <= pin_ts <= horizon):
                             continue
-                        e["start_ts"] = pin_ts   # propage aussi dans le snap pour _check_surebets
+                        e["start_ts"] = pin_ts   # propage dans le snap (freebet converter)
 
                     # Totals JEUX tennis : lignes invisibles dans le flux de
                     # ligue -> lecture par match du seul match concerne.
@@ -483,12 +481,8 @@ class Engine:
                                    pin_limit=cand.get("pin_limit"),
                                    suffix=suffix, extra=extra)
 
-            # surebets inter-books (cotes reelles, profitant des start_ts enrichis)
+            # snapshots conserves pour le convertisseur freebet (/freebet)
             self._last_snaps[slug] = snaps
-            self._check_surebets(slug, snaps, s, now, margin, horizon)
-        # Purge TTL surebets (>48h) pour permettre la ré-alerte si les cotes reviennent
-        _cutoff = time.time() - 172800
-        self.sb_alerted = {k: v for k, v in self.sb_alerted.items() if v > _cutoff}
         self.last_cycle = datetime.now(timezone.utc)
         # battement de coeur : prouve depuis bot.log que la boucle avance, avec
         # la duree du cycle (une duree qui explose annonce un blocage) et le
@@ -995,43 +989,6 @@ class Engine:
                     c_ah[k_a].append((line["away"], book, e, f"{ref['away']} {-hcap:+g}"))
             if c_ah[k_h] and c_ah[k_a]:
                 yield f"ah|{hcap}", "ah", f"Handicap asiatique {hcap:+g}", (k_h, k_a), c_ah
-
-    def _check_surebets(self, slug, snaps, settings, now, margin, horizon):
-        try:
-            min_sb = float(settings.get("min_surebet", 1.5))
-        except (TypeError, ValueError):
-            min_sb = 1.5
-        if min_sb <= 0 or len(snaps) < 2:
-            return
-        groups = self._group_matches(snaps, now, margin, horizon)
-        for gk, by_book in groups.items():
-            if len(by_book) < 2:
-                continue
-            ref = next(iter(by_book.values()))
-            for suf, fam, mlabel, keys, choices in self._iter_match_markets(slug, by_book):
-                sb_key = gk if not suf else f"{gk}|{suf}"
-                if sb_key in self.sb_alerted:
-                    continue
-                best = {k: max(choices[k], key=lambda x: x[0]) for k in keys}
-                inv = sum(1 / best[k][0] for k in keys)
-                if inv >= 1:
-                    continue
-                profit = (1 / inv - 1) * 100
-                # Surebet superieur a 20% est toujours une anomalie de cote (inversion/fausse cote)
-                if profit < min_sb or profit > 20.0 or len({best[k][1] for k in keys}) < 2:
-                    continue
-                self.sb_alerted[sb_key] = time.time()
-                legs = [{"choice": k, "sel": best[k][3], "odd": best[k][0],
-                         "book": best[k][1],
-                         "stake_pct": (1 / best[k][0]) / inv * 100,
-                         "deviation": 0, "url": best[k][2].get("url", "")}
-                        for k in keys]
-                self.on_value({
-                    "surebet": True, "rencid": 0, "family": fam, "profit": profit,
-                    "sport": slug, "match": f"{ref['home']} vs {ref['away']}",
-                    "league": "", "market": mlabel,
-                    "legs": legs, "start": "", "sb_key": sb_key,
-                })
 
     def find_freebets(self, target_book=None, stake=10.0, min_rate=55.0, limit=5):
         """Convertisseur Freebet SNR (2 issues : ML 2-voies, O/U, AH) sur le dernier snapshot.

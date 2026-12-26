@@ -35,7 +35,6 @@ DEFAULT_SETTINGS = {
     "smarkets_veto_ev": "-2.0",  # veto si Smarkets liquide (<4% spread) donne EV < seuil ; -100 = off
     "max_daily_pct": "10",  # exposition max (% bankroll) engagee sur 24 h ; 0 = illimite
     "dd_stop_pct": "25",    # drawdown (% depuis le pic) au-dela duquel plus aucune alerte ; 0 = off
-    "min_surebet": "1.5",   # profit minimal (%) pour alerter un surebet ; 0 = desactive
     # [probe-anj] collecte silencieuse : candidats des books ANJ entre probe_min_ev et min_ev,
     # journalises dans probe_log (jamais envoyes) pour mesurer leur CLV. 0 = desactive.
     "probe_books": "Winamax,PMU,Betclic,Unibet",
@@ -698,7 +697,7 @@ def open_bets_overdue(min_hours=24):
             if now - ts > min_hours * 3600:
                 out.append(r)
         elif now - (r["created_at"] or 0) > (min_hours + 24) * 3600:
-            out.append(r)   # sans horaire (pari manuel / jambe surebet) : rappel sur l'age
+            out.append(r)   # sans horaire (pari manuel) : rappel sur l'age
     return out
 
 def get_bet(bet_id):
@@ -970,7 +969,7 @@ def log_skip(r, reason):
 def alerts_needing_survival():
     """Alertes de plus de 2 min sans verdict de durabilite (fenetre 2-20 min).
 
-    `choice` vide/NULL = alerte ancienne ou surebet : aucun verdict possible,
+    `choice` vide/NULL = alerte ancienne : aucun verdict possible,
     on l'exclut de la fenetre (sinon elle serait relue a chaque minute)."""
     now = int(time.time())
     with conn() as c:

@@ -453,8 +453,7 @@ SPORTS = {
     "mma":      {"pin_id": 22, "draw": False, "markets": ("12", "DNB"), "ou": False, "ah": False},
     "boxe":     {"pin_id": 6,  "draw": False, "markets": ("12",),  "ou": False, "ah": False},
     # rugby : Pinnacle ne publie que du 2 issues -> aucun match charge avec
-    # draw=True (donc aucune alerte value) ; le 1X2 reste utilise pour les
-    # surebets entre books, qui ne dependent pas de Pinnacle.
+    # draw=True (donc aucune alerte value).
     "rugby":    {"pin_id": (26, 27), "draw": True, "markets": ("1n2",), "ou": False, "ah": False},
     # esport (CS2) : filtre league_re indispensable car sid=12 melange CS2/Dota2/LoL
     "cs":       {"pin_id": 12, "draw": False, "markets": ("12",), "ou": False, "ah": False,

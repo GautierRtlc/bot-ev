@@ -88,7 +88,7 @@ ALERT_RETRY_COOLDOWN_S = 600
 
 
 SETTABLE = {"min_ev", "bankroll", "hours", "interval_min", "sports", "max_odds", "tier1",
-            "quiet", "min_surebet", "max_ev", "ou_enabled", "min_liquidity",
+            "quiet", "max_ev", "ou_enabled", "min_liquidity",
             "max_daily_pct", "dd_stop_pct", "policy_mode", "policy_thr", "policy_lcb_k",
             "policy_min_n", "probe_mult", "probe_min_stake", "probe_books", "probe_min_ev",
             "multi_book", "steam_min_move", "steam_max_move", "smarkets_veto_ev", "poly_veto_ev"}
@@ -283,43 +283,6 @@ def recheck_text(r, book_odd, fair, started=False, pin_age=None, book_state=None
         lines.append("<i>⚠️ Match commencé : les cotes lues sont des cotes live, "
                      "non comparables à l'alerte.</i>")
     return "\n".join(lines)
-
-
-def surebet_text(r):
-    emoji = SPORT_EMOJI.get(r.get("sport", ""), "🎯")
-    league_str = f"\n🏆 <i>{esc(r['league'])}</i>" if r.get("league") else ""
-    lines = [
-        f"{emoji}💎 <b>SUREBET GARANTI</b> • <b>+{r['profit']:.1f}% Profit</b>",
-        "━━━━━━━━━━━━━━━━━━━━",
-        f"🆚 <b>{esc(r['match'])}</b>{league_str}",
-        f"🕐 <i>{fmt_start(r.get('start', ''))}</i>",
-        "━━━━━━━━━━━━━━━━━━━━",
-        f"📈 Marché : <b>{esc(r.get('market', 'Principal'))}</b>\n",
-    ]
-    for i, leg in enumerate(r["legs"], 1):
-        frag = " ⚡ <b>(À placer en 1er)</b>" if leg.get("fragile") else ""
-        lines.append(
-            f"{i}️⃣ <b>{esc(leg['sel'])}</b> @ <b>{leg['odd']:.2f}</b> chez <b>{esc(leg['book'])}</b>{frag}\n"
-            f"     ↳ Répartition : <b>{leg['stake_pct']:.1f}%</b> de la mise"
-        )
-    lines.append("")
-    lines.append(f"💰 <b>Gain net garanti</b> : <b>+{r['profit']:.2f} €</b> pour 100 € misés")
-    lines.append("💡 <i>Arrondis tes mises chez les books pour rester discret.</i>")
-    return "\n".join(lines)
-
-
-def surebet_keyboard(key, legs=None):
-    rows = []
-    if legs:
-        link_row = []
-        for leg in legs:
-            url = leg.get("url")
-            if url:
-                link_row.append(InlineKeyboardButton(f"🔗 {leg['book']}", url=url))
-        if link_row:
-            rows.append(link_row)
-    rows.append([InlineKeyboardButton("✅ J'ai pris le surebet", callback_data=f"sbtake|{key}")])
-    return InlineKeyboardMarkup(rows)
 
 
 # Les resultats du dernier scan, indexes par cle, pour retrouver le pari au clic
@@ -811,19 +774,6 @@ def _fade_collect(r):
 
 async def send_live_alert(r):
     app = APP
-    import hashlib
-    if r.get("surebet"):
-        try:
-            raw_key = r.get("sb_key", "")
-            key = "sb_" + hashlib.md5(raw_key.encode("utf-8")).hexdigest()[:16]
-            remember_alert(key, r)
-            await app.bot.send_message(CHAT_ID, surebet_text(r), parse_mode="HTML",
-                                       disable_web_page_preview=True,
-                                       reply_markup=surebet_keyboard(key, legs=r.get("legs", [])))
-            log.info("surebet: %s +%.1f%%", r.get("match", "?"), r.get("profit", 0))
-        except Exception:
-            log.exception("send surebet")
-        return
     # Cote Pinnacle relue au dernier moment (la lecture du moteur peut avoir
     # jusqu'a ~2 min) : la cote affichee et l'EV sont ainsi a jour. Si la value
     # a disparu, l'alerte n'est pas envoyee.
@@ -1122,53 +1072,6 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         finally:
             _TAKING_KEYS.discard(key)
 
-    elif action == "sbtake":
-        key = parts[1]
-        if key in _TAKING_KEYS:
-            return
-        r = PENDING_ALERTS.get(key)
-        if not r:
-            await q.edit_message_text(q.message.text_html + "\n\n⚠️ <i>Expire (bot redemarre).</i>",
-                                      parse_mode="HTML", disable_web_page_preview=True)
-            return
-        start_ts = _alert_start_ts(r)
-        if start_ts and time.time() >= start_ts:
-            await q.edit_message_text(
-                q.message.text_html + "\n\n⚠️ <i>Match déjà commencé : surebet non enregistré.</i>",
-                parse_mode="HTML", disable_web_page_preview=True,
-                reply_markup=InlineKeyboardMarkup([]))
-            return
-        _TAKING_KEYS.add(key)
-        try:
-            import math
-            bankroll = float(db.get_setting("bankroll"))
-            total = round(min(0.02 * bankroll, 100), 0)   # 2% du bankroll, cap 100 EUR
-            stakes = [float(math.floor(total * leg["stake_pct"] / 100)) for leg in r["legs"]]
-            if any(s < 1 for s in stakes):
-                await q.edit_message_text(
-                    q.message.text_html +
-                    f"\n\n⚠️ <i>Bankroll trop faible : une mise tomberait a 0 €. "
-                    f"Rien n'a ete loge — place-le manuellement via /bet si tu y tiens.</i>",
-                    parse_mode="HTML", disable_web_page_preview=True)
-                return
-            lines = []
-            for leg, stake in zip(r["legs"], stakes):
-                bet = {"rencid": r["rencid"], "choice": f"sb:{leg['choice']}",
-                       "sport": r["sport"], "match": r["match"], "league": r["league"],
-                       "sel": f"[SB] {leg['sel']}", "odd": leg["odd"], "book": leg["book"],
-                       "p": 0, "ev": r["profit"], "start": r.get("start", "")}
-                bid = db.add_bet(bet, stake)
-                lines.append(f"  #{bid} {esc(leg['sel'])} @ {leg['odd']:.2f} ({leg['book']}) — {stake:.0f} €")
-            PENDING_ALERTS.pop(key, None)
-            await q.edit_message_text(
-                q.message.text_html +
-                f"\n\n✅ <b>Surebet pris</b> (total {sum(stakes):.0f} €) :\n" + "\n".join(lines) +
-                f"\n<i>Reglement via /pending (une jambe gagne, l'autre perd).</i>",
-                parse_mode="HTML", disable_web_page_preview=True,
-                reply_markup=InlineKeyboardMarkup([]))
-        finally:
-            _TAKING_KEYS.discard(key)
-
     elif action == "settle":
         bet_id, status = int(parts[1]), parts[2]
         bet = db.get_bet(bet_id)
@@ -1207,7 +1110,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ================= commandes =================
 async def cmd_help(update: Update, context):
     await update.message.reply_text(
-        "🤖 <b>Bot Value Betting & Surebets</b>\n\n"
+        "🤖 <b>Bot Value Betting</b>\n\n"
         "<b>Commandes principales :</b>\n"
         "📋 /pending — Paris ouverts & règlement manuel\n"
         "🏁 /settle — Règlement automatique des scores (ESPN)\n"
@@ -1646,8 +1549,6 @@ async def cmd_settings(update: Update, context):
         f"   <code>/set hours 24</code>  <i>(ex: 6 pour matchs très proches, 72 pour anticiper)</i>\n\n"
         f"⏱ <b>Intervalle de scan</b> : {s.get('interval_min', '1')} min\n"
         f"   <code>/set interval_min 2</code>  <i>(1 min recommandé, 3 min si surcharge)</i>\n\n"
-        f"💎 <b>Surebet minimum</b> : +{float(s.get('min_surebet', 1.5)):.1f}%\n"
-        f"   <code>/set min_surebet 2.0</code>  <i>(ex: 1.0 pour plus de surebets, 3.0 pour seulement les belles opérations)</i>\n\n"
         f"🚀 <b>Steam Pinnacle min</b> : +{float(s.get('steam_min_move', 0.5)):.1f}%\n"
         f"   <code>/set steam_min_move 0.5</code>  <i>(mouvement Pinnacle min requis ; 0 = désactivé)</i>\n\n"
         f"⚖️ <b>Veto Smarkets</b> : {float(s.get('smarkets_veto_ev', -2.0)):+.1f}%\n"

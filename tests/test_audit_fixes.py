@@ -241,30 +241,6 @@ class TestBotHandlers(unittest.IsolatedAsyncioTestCase):
         await bot.on_button(upd, ctx)
         q.edit_message_text.assert_not_called()
 
-    async def test_sbtake_refuses_started_match_and_double_click(self):
-        bot.PENDING_ALERTS["sb1"] = {
-            "match": "A vs B", "sport": "basket", "rencid": 1, "league": "",
-            "profit": 2.0, "start": "2020-01-01T12:00:00Z",
-            "legs": [{"choice": "1", "sel": "A", "odd": 2.1, "book": "Winamax", "stake_pct": 50},
-                     {"choice": "2", "sel": "B", "odd": 2.1, "book": "PMU", "stake_pct": 50}],
-        }
-        upd = mock.MagicMock()
-        q = upd.callback_query
-        q.message.chat_id = bot.CHAT_ID
-        q.from_user.id = bot.CHAT_ID
-        q.data = "sbtake|sb1"
-        q.answer = mock.AsyncMock()
-        q.edit_message_text = mock.AsyncMock()
-        q.message.text_html = "Surebet"
-        ctx = mock.MagicMock()
-        await bot.on_button(upd, ctx)
-        self.assertIn("déjà commencé", q.edit_message_text.call_args[0][0])
-
-        bot._TAKING_KEYS.add("sb1")
-        q.edit_message_text.reset_mock()
-        await bot.on_button(upd, ctx)
-        q.edit_message_text.assert_not_called()
-
     async def test_restart_and_post_shutdown_stop_engine_and_cancel_tasks(self):
         fake_eng = mock.MagicMock(running=True)
         upd, ctx = self._fake_update()
