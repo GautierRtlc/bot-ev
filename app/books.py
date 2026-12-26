@@ -733,15 +733,22 @@ def _unibet_parse_page(html, section, draw_expected):
     for m in _re.finditer(
             rf'href="(/{section}/[a-z0-9\-/]+/(\d+)/([a-z0-9\-]+)-vs-([a-z0-9\-]+))"', html):
         url, uid, hslug, aslug = m.group(1), int(m.group(2)), m.group(3), m.group(4)
-        if uid in out:
+        if uid in out or "cotes-boostees" in url:
             continue
         seg = html[m.end():m.end() + 3500]
+        # Ne jamais déborder sur le match suivant (évite les faux 1/2 quand Unibet masque le favori)
+        next_ev = _re.search(rf'href="/{section}/', seg)
+        if next_ev:
+            seg = seg[:next_ev.start()]
         # Extraction robuste basée sur les balises de label et de données Unibet
         # Exemple : class="psel-outcome__label">Real Madrid</span>...class="psel-outcome__data">1,14</span>
         # Gère les entiers ("11") et les décimaux ("7,30")
         raw_items = _re.findall(
             r'class="psel-outcome__label">([^<]+)</span>.*?class="psel-outcome__data">([^<]+)</span>',
             seg, _re.S)
+        # Rejette les labels de handicap / total / paris spéciaux
+        bad_lbl_re = _re.compile(r'[\[\]]|[+-]\s*\d|\b(?:plus|moins|over|under|oui|non|yes|no)\b', _re.I)
+        raw_items = [(lbl, odd) for lbl, odd in raw_items if not bad_lbl_re.search(lbl)]
         if not raw_items:
             continue
 
