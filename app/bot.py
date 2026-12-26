@@ -1414,17 +1414,6 @@ async def cmd_roi(update: Update, context):
     if clv.get("n_late"):
         clv_txt += (f"\n🕒 {clv['n_late']} capture(s) tardive(s) exclue(s) "
                     f"des moyennes (cote live, pas clôture)")
-    # fenetres prenables : taux de survie a 2 min par segment
-    surv_lines = ""
-    rows = db.survival_summary_by("market")
-    if any(r["n"] for r in rows):
-        surv_lines = "\n<b>⏱ Fenetres prenables (survie 2 min)</b>"
-        for dim, title in (("market", "marche"), ("sport", "sport"), ("book", "book")):
-            for r in db.survival_summary_by(dim):
-                if not r["n"]:
-                    continue
-                pct = (r["alive"] or 0) / r["n"] * 100
-                surv_lines += f"\n  [{title}] {r['seg']} : {pct:.0f}% vivantes ({r['alive'] or 0}/{r['n']})"
     msg = (
         f"🤖 <b>Qualite du signal du bot</b>\n"
         f"<i>CLV = ta cote a l'alerte vs cote juste Pinnacle a la cloture.\n"
@@ -1436,7 +1425,6 @@ async def cmd_roi(update: Update, context):
         + _clv_seg_lines("market", "Par marche")
         + _clv_seg_lines("ev_bucket", "Par tranche d'EV")
         + _clv_seg_lines("book", "Par bookmaker")
-        + surv_lines
     )
     await update.message.reply_text(msg, parse_mode="HTML")
 

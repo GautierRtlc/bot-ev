@@ -166,13 +166,6 @@ def init():
             c.execute("INSERT OR IGNORE INTO alerted_matches(key, ts) "
                       "SELECT rencid || ':main', ts FROM alerted_matches_old")
             c.execute("DROP TABLE alerted_matches_old")
-        # migration : colonnes de durabilite des alertes (la value a-t-elle survecu ?)
-        cols = {r["name"] for r in c.execute("PRAGMA table_info(alert_log)")}
-        if cols:
-            if "odd_2min" not in cols:
-                c.execute("ALTER TABLE alert_log ADD COLUMN odd_2min REAL")
-            if "alive_2min" not in cols:
-                c.execute("ALTER TABLE alert_log ADD COLUMN alive_2min INTEGER")
         # migration alert_log : UNIQUE(rencid) -> UNIQUE(rencid, famille) via index
         idx = [r["name"] for r in c.execute("PRAGMA index_list(alert_log)")]
         # l'ancien UNIQUE(rencid) est un index auto 'sqlite_autoindex...' : on reconstruit si besoin
@@ -941,23 +934,6 @@ def log_skip(r, reason):
                  r.get("odd_scan"), r.get("odd"), r.get("fair"), r.get("ev")))
     except Exception:
         pass
-
-
-def survival_summary_by(dimension):
-    """Taux de survie a 2 min, ventile (sport / market / book / ev_bucket)."""
-    exprs = {"sport": "sport", "book": "book",
-             "market": "CASE WHEN choice LIKE 'ou%' THEN 'Over/Under' "
-                       "WHEN choice LIKE 'ah%' THEN 'Handicap' ELSE '1N2/ML' END",
-             "ev_bucket": ("CASE WHEN ev < 3 THEN '2-3%' WHEN ev < 5 THEN '3-5%' "
-                           "WHEN ev < 8 THEN '5-8%' ELSE '8%+' END")}
-    expr = exprs.get(dimension, "sport")
-    with conn() as c:
-        return [dict(r) for r in c.execute(f"""
-            SELECT {expr} AS seg, COUNT(alive_2min) AS n,
-                   SUM(alive_2min) AS alive,
-                   AVG(clv) AS avg_clv
-            FROM alert_log WHERE alive_2min IS NOT NULL
-            GROUP BY seg ORDER BY n DESC""")]
 
 
 def alert_counts(since_ts=0):

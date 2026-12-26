@@ -186,11 +186,6 @@ def analyse_db(path):
                 m, se = _mean_se(sub)
                 print(f"| {lab} | {len(sub)} | {m:+.2f} | {se:.2f} |")
 
-    print("\n### Survie des alertes a 2 min")
-    sv = q("SELECT COUNT(alive_2min) n, SUM(alive_2min) a FROM alert_log WHERE alive_2min IS NOT NULL")[0]
-    if sv["n"]:
-        print(f"- {sv['a']}/{sv['n']} vivantes ({100 * sv['a'] / sv['n']:.0f} %)")
-
     print("\n### Alertes annulees avant envoi (raisons)")
     for r in q("SELECT reason, COUNT(*) n FROM alert_skipped GROUP BY reason ORDER BY n DESC"):
         print(f"- {r['reason']} : {r['n']}")
