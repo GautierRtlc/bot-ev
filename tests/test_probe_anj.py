@@ -72,6 +72,39 @@ class TestProbe(unittest.TestCase):
     def test_never_raises(self):
         _eng()._probe_anj("basket", "PMU", {"bad": 1}, _pin(), "k", S, 2.0, 12, True)
 
+    def test_pin_age_fallback_uses_pin_loaded_at(self):
+        e = _eng()
+        e.pin_loaded_at = time.time() - 5.0
+        e._probe_anj("basket", "Winamax", _ev(2.02, 1.9), _pin(), "k", S, 2.0, 12, True)
+        r = self.rows()
+        self.assertEqual(len(r), 1)
+        self.assertIsNotNone(r[0]["pin_age_s"])
+        self.assertGreaterEqual(r[0]["pin_age_s"], 4.0)
+        self.assertLess(r[0]["pin_age_s"], 15.0)
+
+    def test_stale_pin_age_skips_probe(self):
+        e = _eng()
+        e.pin_loaded_at = time.time() - 45.0
+        e._probe_anj("basket", "Winamax", _ev(2.02, 1.9), _pin(), "k", S, 2.0, 12, True)
+        self.assertEqual(self.rows(), [])
+
+    def test_migration_adds_pin_age_s_to_probe_log(self):
+        tmp = tempfile.mkdtemp()
+        orig = db.DB_PATH
+        try:
+            db.DB_PATH = os.path.join(tmp, "legacy.db")
+            con = sqlite3.connect(db.DB_PATH)
+            con.execute("CREATE TABLE probe_log (id INTEGER PRIMARY KEY, created_at INTEGER, "
+                        "ckey TEXT UNIQUE)")
+            con.commit()
+            con.close()
+            db.init()
+            with db.conn() as c:
+                cols = {r["name"] for r in c.execute("PRAGMA table_info(probe_log)")}
+            self.assertIn("pin_age_s", cols)
+        finally:
+            db.DB_PATH = orig
+
     def test_clv_queue_includes_probe_rows(self):
         _eng()._probe_anj("basket", "PMU", _ev(2.02, 1.9), _pin(), "k", S, 2.0, 12, True)
         self.assertEqual(len(db.bets_needing_clv("probe_log")), 1)

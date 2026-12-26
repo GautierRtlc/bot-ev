@@ -24,6 +24,7 @@ import time
 DEFAULTS = {
     "policy_mode": "explore",   # off | strict | explore
     "policy_thr": 0.3,          # CLV attendu minimal (%) pour passer en live
+    "policy_lcb_k": 0.5,        # borne basse: post - k * post_se >= policy_thr (0 = desactive)
     "policy_min_n": 30,         # obs minimales d'un segment (table globale)
     "probe_mult": 0.25,         # multiplicateur de mise des probes
     "policy_tau": 1.0,          # ecart-type (%) du vrai CLV entre segments
@@ -241,14 +242,22 @@ def decide(table, r, settings=None):
         "book_n": bs["n"],
         "pin_move": float(pm) if pm is not None else None,
     }
+    lcb_k = float(s.get("policy_lcb_k", 0.0) or 0.0)
+
+    def _passes_thr(seg):
+        post = seg["post"]
+        if lcb_k > 0:
+            return (post - lcb_k * (seg.get("post_se") or 0.0)) >= s["policy_thr"]
+        return post >= s["policy_thr"]
+
     if t and t["n"] >= min_n:
-        if t["post"] >= s["policy_thr"]:
+        if _passes_thr(t):
             return "live", info
         info["reason"] = "clv_neg"
         return "shadow", info
     if mode == "explore" and not book_known:
         return "probe", info
-    if t and t["post"] >= s["policy_thr"]:
+    if t and _passes_thr(t):
         if mode == "explore":
             return "probe", info
         info["reason"] = "policy_strict"
@@ -258,7 +267,7 @@ def decide(table, r, settings=None):
 
 
 def stake_for(decision, info, p, odd, bankroll, nominal_ev, compute_stake, min_stake=1.0,
-              probe_mult=0.25):
+              probe_mult=0.25, probe_min_stake=None):
     """Mise selon la decision. Kelly 1/4 sur le CLV ATTENDU (pas l'EV nominal),
     borne par l'EV nominal ; plancher = mise minimale. 0 si shadow."""
     if decision == "shadow":
@@ -269,7 +278,9 @@ def stake_for(decision, info, p, odd, bankroll, nominal_ev, compute_stake, min_s
     base = compute_stake(p, odd, bankroll, ev_cap=edge) if edge > 0 else 0.0
     st = max(base, min_stake)
     if decision == "probe":
-        st = max(min_stake, round(st * probe_mult * 2) / 2)
+        p_floor = min_stake if probe_min_stake is None else min(float(probe_min_stake), float(min_stake))
+        st = max(p_floor, round(st * probe_mult * 2) / 2)
+        st = min(st, float(min_stake))
     return round(st, 1)
 
 

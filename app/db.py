@@ -26,8 +26,10 @@ DEFAULT_SETTINGS = {
     "quiet": "",        # ex "23-8" : pas d'alertes entre 23h et 8h (heure locale)
     "policy_mode": "explore",  # off | strict | explore : selection par CLV observe (policy.py)
     "policy_thr": "0.3",       # CLV attendu minimal (%) pour une alerte 'live'
+    "policy_lcb_k": "0.5",     # borne basse : post - k * post_se >= policy_thr
     "policy_min_n": "30",      # obs minimales d'un segment pour se prononcer
     "probe_mult": "0.25",      # multiplicateur de mise des probes (books jamais evalues)
+    "probe_min_stake": "0.5",  # plancher de mise probe (EUR, <= plancher live 1.0)
     "steam_min_move": "0.5",   # mouvement Pinnacle minimal (%) requis quand historique dispo (0 = off)
     "steam_max_move": "15.0",  # plafond de saut Pinnacle (%) : au-dela = marche instable (0 = off)
     "smarkets_veto_ev": "-2.0",  # veto si Smarkets liquide (<4% spread) donne EV < seuil ; -100 = off
@@ -132,8 +134,9 @@ def init():
             start_iso TEXT,
             closing_fair REAL, clv REAL,
             clv_missed INTEGER DEFAULT 0, odd_close_book REAL, clv_late INTEGER DEFAULT 0,
-            pin_odd REAL, pin_id INTEGER, pin_limit REAL, alt_line INTEGER, tier INTEGER,
-            ckey TEXT UNIQUE, others TEXT, pin_move REAL, pin_move_now REAL, p_scan REAL
+            pin_odd REAL, pin_id INTEGER, pin_age_s REAL, pin_limit REAL, alt_line INTEGER,
+            tier INTEGER, ckey TEXT UNIQUE, others TEXT, pin_move REAL, pin_move_now REAL,
+            p_scan REAL
         );
         -- Collecte 'ombre' : cote de l'AUTRE cote d'un marche a 2 issues chez les books
         -- francais, lue au moment d'une alerte Mystake. Le CLV de ce pari se calcule
@@ -244,6 +247,9 @@ def init():
             # d'une cote simplement heritee du scan moteur).
             if cols and "pin_unverified" not in cols:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN pin_unverified INTEGER")
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(probe_log)")}
+        if cols and "pin_age_s" not in cols:
+            c.execute("ALTER TABLE probe_log ADD COLUMN pin_age_s REAL")
         # migration : audit de la relecture d'envoi du BOOK.
         # odd_scan = cote du scan moteur AVANT relecture : si elle differe de
         #            odd, la relecture a corrige une cote deja perimee (preuve
@@ -902,13 +908,13 @@ def log_probe(r, ckey):
     with conn() as c:
         cur = c.execute(
             """INSERT OR IGNORE INTO probe_log(created_at, rencid, choice, sport, match, league,
-                   sel, odd, book, p, ev, start_iso, pin_odd, pin_id, pin_limit, alt_line, tier, ckey,
-                   others, pin_move)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   sel, odd, book, p, ev, start_iso, pin_odd, pin_id, pin_age_s, pin_limit,
+                   alt_line, tier, ckey, others, pin_move)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (int(time.time()), 0, r.get("choice", ""), r.get("sport", ""), r.get("match", "?"),
              r.get("league", ""), r.get("sel") or r.get("choice") or "", r.get("odd", 0),
              r.get("book", "?"), r.get("p", 0), r.get("ev", 0), r.get("start", ""),
-             r.get("pin_odd"), r.get("pin_id"), r.get("pin_limit"),
+             r.get("pin_odd"), r.get("pin_id"), r.get("pin_age_s"), r.get("pin_limit"),
              None if r.get("alt_line") is None else int(bool(r["alt_line"])),
              r.get("tier"), ckey,
              json.dumps(r["others"]) if r.get("others") else None, r.get("pin_move")))

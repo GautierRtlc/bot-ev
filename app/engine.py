@@ -531,6 +531,7 @@ class Engine:
                     continue
                 seen.add(ckey)
                 p_val, ev_val, pin_odd_val = c["p"], c["ev"], c["pin_odd"]
+                pin_age_s = None
                 if (ev_val >= 1.5 and getattr(self, "_probe_refresh_budget", 0) > 0
                         and pin.get("id")):
                     self._probe_refresh_budget -= 1
@@ -539,16 +540,23 @@ class Engine:
                                                   e.get("start_ts"), c["choice"], pin_id=pin["id"])
                         if not q:
                             continue
-                        if q.get("age") is None or q["age"] <= 30:
-                            ev_new = (q["p"] * c["odd"] - 1) * 100
-                            if ev_new < probe_min:
-                                continue
-                            p_val, ev_val, pin_odd_val = q["p"], ev_new, q["odd"]
+                        pin_age_s = q.get("age")
+                        if pin_age_s is not None and pin_age_s > 30:
+                            continue
+                        ev_new = (q["p"] * c["odd"] - 1) * 100
+                        if ev_new < probe_min:
+                            continue
+                        p_val, ev_val, pin_odd_val = q["p"], ev_new, q["odd"]
                     except Exception:
                         pass
                 r = self._payload(slug, book, e, pin, c["market_label"], c["sel"], c["choice"],
                                   c["odd"], p_val, ev_val, 0.0, pin_odd_val,
                                   c.get("alt_line"), c.get("pin_limit"))
+                if pin_age_s is None and getattr(self, "pin_loaded_at", 0):
+                    pin_age_s = round(max(0.0, time.time() - self.pin_loaded_at), 1)
+                if pin_age_s is not None and pin_age_s > 30:
+                    continue
+                r["pin_age_s"] = pin_age_s
                 r["others"] = self._others(getattr(self, "_odds_by_match", {}), mkey, book, c["choice"])
                 r["pin_move"] = self._pin_move(pin, c["choice"], p_val)
                 if _db.log_probe(r, ckey):

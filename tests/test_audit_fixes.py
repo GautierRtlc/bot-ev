@@ -105,6 +105,50 @@ class TestAuditFixes(unittest.TestCase):
             n = c.execute("SELECT COUNT(*) FROM alert_skipped").fetchone()[0]
         self.assertEqual(n, 0)
 
+    def test_policy_lcb_and_probe_min_stake(self):
+        table = {
+            "seg": {("Winamax", "foot", "ml"): {"n": 40, "mean": 1.0, "post": 0.8, "post_se": 0.9}},
+            "book": {"Winamax": {"n": 120, "mean": 0.5}},
+            "book_sport": {("Winamax", "foot"): {"n": 120, "mean": 0.5}},
+            "seg_steam": {}, "book_sport_steam": {},
+            "tau": 1.0, "prior_min_n": 100, "bs_prior_min_n": 40, "steam_min_move": 0.5,
+        }
+        r = {"book": "Winamax", "sport": "foot", "choice": "1", "pin_move": 2.0, "odd": 2.0}
+        st = {"policy_mode": "explore", "policy_thr": 0.3, "policy_min_n": 30,
+              "steam_min_move": 0.5, "steam_max_move": 15.0, "policy_lcb_k": 1.0}
+        dec, info = policy.decide(table, r, st)
+        self.assertEqual(dec, "shadow")
+        self.assertEqual(info.get("reason"), "clv_neg")
+
+        # probe_min_stake differentiates probes from live 1 EUR floor and never exceeds min_stake
+        st_probe = policy.stake_for("probe", {"post": None}, 0.5, 2.0, 300, 3.0,
+                                    scanner.compute_stake, min_stake=1.0,
+                                    probe_mult=0.25, probe_min_stake=0.5)
+        self.assertEqual(st_probe, 0.5)
+        st_clamped = policy.stake_for("probe", {"post": None}, 0.5, 2.0, 300, 3.0,
+                                      scanner.compute_stake, min_stake=1.0,
+                                      probe_mult=1.0, probe_min_stake=2.0)
+        self.assertEqual(st_clamped, 1.0)
+        # Fort Kelly sur un probe : la mise reste plafonnee au plancher live (1 EUR)
+        st_high = policy.stake_for("probe", {"post": 20.0}, 0.55, 2.0, 300, 30.0,
+                                   scanner.compute_stake, min_stake=1.0,
+                                   probe_mult=1.0, probe_min_stake=0.5)
+        self.assertEqual(st_high, 1.0)
+        # Runtime defaults match approved configuration
+        self.assertEqual(policy.DEFAULTS["policy_lcb_k"], 0.5)
+        self.assertEqual(db.DEFAULT_SETTINGS["policy_lcb_k"], "0.5")
+        self.assertEqual(db.DEFAULT_SETTINGS["probe_min_stake"], "0.5")
+        self.assertEqual(db.DEFAULT_SETTINGS["steam_max_move"], "15.0")
+
+    def test_log_probe_persists_pin_age_s(self):
+        ok = db.log_probe({"choice": "1", "sport": "foot", "match": "A vs B",
+                           "book": "Winamax", "odd": 2.0, "ev": 1.2, "pin_age_s": 12.5},
+                          "ckage|Winamax")
+        self.assertTrue(ok)
+        with db.conn() as c:
+            row = c.execute("SELECT pin_age_s FROM probe_log").fetchone()
+        self.assertEqual(row["pin_age_s"], 12.5)
+
 
 @unittest.skipIf(bot is None, "python-telegram-bot non installe")
 class TestBotHandlers(unittest.IsolatedAsyncioTestCase):
@@ -141,6 +185,22 @@ class TestBotHandlers(unittest.IsolatedAsyncioTestCase):
             m_reset.assert_not_called()
         sent = upd.message.reply_text.call_args[0][0]
         self.assertIn("annulée", sent)
+
+    async def test_set_validates_policy_lcb_k_and_probe_min_stake(self):
+        self.assertIn("policy_lcb_k", bot.SETTABLE)
+        self.assertIn("probe_min_stake", bot.SETTABLE)
+        upd, ctx = self._fake_update(["policy_lcb_k", "-0.5"])
+        await bot.cmd_set(upd, ctx)
+        self.assertIn(">= 0", upd.message.reply_text.call_args[0][0])
+        upd, ctx = self._fake_update(["probe_min_stake", "1.5"])
+        await bot.cmd_set(upd, ctx)
+        self.assertIn("0.1 et 1.0", upd.message.reply_text.call_args[0][0])
+        upd, ctx = self._fake_update(["policy_lcb_k", "0.5"])
+        await bot.cmd_set(upd, ctx)
+        self.assertEqual(db.get_setting("policy_lcb_k"), "0.5")
+        upd, ctx = self._fake_update(["probe_min_stake", "0.5"])
+        await bot.cmd_set(upd, ctx)
+        self.assertEqual(db.get_setting("probe_min_stake"), "0.5")
 
     async def test_freebet_command_rejects_mystake(self):
         upd, ctx = self._fake_update(["Mystake", "20"])

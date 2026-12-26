@@ -89,9 +89,9 @@ ALERT_RETRY_COOLDOWN_S = 600
 
 SETTABLE = {"min_ev", "bankroll", "hours", "interval_min", "sports", "max_odds", "tier1",
             "quiet", "min_surebet", "max_ev", "ou_enabled", "min_liquidity",
-            "max_daily_pct", "dd_stop_pct", "policy_mode", "policy_thr", "policy_min_n",
-            "probe_mult", "probe_books", "probe_min_ev", "multi_book", "steam_min_move",
-            "steam_max_move", "smarkets_veto_ev", "poly_veto_ev"}
+            "max_daily_pct", "dd_stop_pct", "policy_mode", "policy_thr", "policy_lcb_k",
+            "policy_min_n", "probe_mult", "probe_min_stake", "probe_books", "probe_min_ev",
+            "multi_book", "steam_min_move", "steam_max_move", "smarkets_veto_ev", "poly_veto_ev"}
 
 
 def esc(s):
@@ -464,14 +464,36 @@ async def _capture_clv(table, b, now_ts):
 
 async def clv_loop(app):
     """Capture la cote de cloture Pinnacle (juste, Shin) au coup d'envoi des paris.
-    Cadence fine (90s) pour capturer les cotes 5-10 min avant le coup d'envoi
-    sans rater la fenetre pre-match."""
+    Cadence adaptative : 20 s lorsqu'un match approche du coup d'envoi (< 10 min)
+    — sur le tick rapide, seuls les matchs imminents (bets/alert_log) sont relus
+    pour limiter les requetes et verrous SQLite — sinon passe complete toutes les 90 s."""
+    sleep_s = 90
+    last_full = 0.0
     while True:
-        await asyncio.sleep(90)    # toutes les 90 s pour une capture precise a la cloture
+        await asyncio.sleep(sleep_s)
+        sleep_s = 90
         try:
             now_ts = datetime.now(timezone.utc).timestamp()
-            for table in ("bets", "alert_log", "probe_log"):
-                for b in db.bets_needing_clv(table):
+            full_pass = (now_ts - last_full) >= 85
+            if full_pass:
+                last_full = now_ts
+            tables = ("bets", "alert_log", "probe_log") if full_pass else ("bets", "alert_log")
+            for table in tables:
+                rows = db.bets_needing_clv(table)
+                rows.sort(key=lambda x: x.get("start_iso") or "")
+                for b in rows:
+                    near = False
+                    try:
+                        s_iso = b.get("start_iso") or ""
+                        if s_iso:
+                            st_ts = datetime.fromisoformat(s_iso.replace("Z", "+00:00")).timestamp()
+                            near = (-60 <= st_ts - now_ts <= 600)
+                            if near and table in ("bets", "alert_log"):
+                                sleep_s = 20
+                    except (ValueError, AttributeError):
+                        pass
+                    if not full_pass and not near:
+                        continue
                     # isolation par ligne : un book muet ne doit pas bloquer
                     # la capture des autres paris de la meme passe
                     try:
@@ -822,9 +844,11 @@ async def send_live_alert(r):
         dec, info = policy.decide(POLICY.get(), r, st)
         if dec != "live" or st.get("policy_mode") != "off":
             bankroll = max(0.0, float(st.get("bankroll", 300) or 300) - db.open_exposure())
-            r["stake"] = policy.stake_for(dec, info, r["p"], r["odd"], bankroll, r["ev"],
-                                          scanner.compute_stake,
-                                          probe_mult=float(st.get("probe_mult", 0.25) or 0.25))
+            r["stake"] = policy.stake_for(
+                dec, info, r["p"], r["odd"], bankroll, r["ev"],
+                scanner.compute_stake,
+                probe_mult=float(st.get("probe_mult", 0.25) or 0.25),
+                probe_min_stake=float(st.get("probe_min_stake", 0.5) or 0.5))
         if dec == "shadow":
             r["shadow_reason"] = info.get("reason")
             db.log_alert(r, shadow=1)       # journalisee : le CLV continue d'etre mesure
@@ -1628,6 +1652,10 @@ async def cmd_settings(update: Update, context):
         f"   <code>/set steam_min_move 0.5</code>  <i>(mouvement Pinnacle min requis ; 0 = désactivé)</i>\n\n"
         f"⚖️ <b>Veto Smarkets</b> : {float(s.get('smarkets_veto_ev', -2.0)):+.1f}%\n"
         f"   <code>/set smarkets_veto_ev -2.0</code>  <i>(coupe si Smarkets liquide donne EV &lt; seuil ; -100 = off)</i>\n\n"
+        f"📐 <b>LCB Policy (k)</b> : {float(s.get('policy_lcb_k', 0.5)):.2f}\n"
+        f"   <code>/set policy_lcb_k 0.5</code>  <i>(exige post - k*SE ≥ seuil ; 0 = off)</i>\n\n"
+        f"🧪 <b>Plancher probe</b> : {float(s.get('probe_min_stake', 0.5)):.2f} €\n"
+        f"   <code>/set probe_min_stake 0.5</code>  <i>(mise min des probes, ≤ 1.0 €)</i>\n\n"
         f"🌙 <b>Mode nuit (quiet)</b> : {quiet_txt}\n"
         f"   <code>/set quiet 23:00-07:00</code>  <i>(plage horaire sans alertes, ex: 23-8 ou 23:00-07:00)</i>\n"
         f"   <code>/set quiet 0</code>  <i>(désactiver le mode nuit)</i>\n\n"
@@ -1707,13 +1735,19 @@ async def cmd_set(update: Update, context):
         return
     key, value = args
     if key in {"min_ev", "bankroll", "hours", "interval_min", "max_odds", "max_ev",
-               "min_liquidity", "max_daily_pct", "dd_stop_pct", "policy_thr", "policy_min_n",
-               "probe_mult", "probe_min_ev", "steam_min_move", "steam_max_move",
-               "smarkets_veto_ev", "poly_veto_ev"}:
+               "min_liquidity", "max_daily_pct", "dd_stop_pct", "policy_thr", "policy_lcb_k",
+               "policy_min_n", "probe_mult", "probe_min_stake", "probe_min_ev",
+               "steam_min_move", "steam_max_move", "smarkets_veto_ev", "poly_veto_ev"}:
         try:
-            float(value)
+            fval = float(value)
         except ValueError:
             await update.message.reply_text("Valeur numerique attendue.")
+            return
+        if key == "policy_lcb_k" and fval < 0:
+            await update.message.reply_text("policy_lcb_k doit etre >= 0.")
+            return
+        if key == "probe_min_stake" and not (0.1 <= fval <= 1.0):
+            await update.message.reply_text("probe_min_stake doit etre compris entre 0.1 et 1.0 €.")
             return
     if key == "policy_mode" and value not in {"off", "strict", "explore"}:
         await update.message.reply_text("policy_mode : off | strict | explore")
