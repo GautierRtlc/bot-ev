@@ -1247,6 +1247,8 @@ def settle_choice(choice, score):
             return "void"
         pts, side = float(m.group(1)), m.group(2)
         total = dom + ext
+        if total == pts:
+            return "void"
         if side == "over":
             return "won" if total > pts else "lost"
         return "won" if total < pts else "lost"
@@ -1256,6 +1258,8 @@ def settle_choice(choice, score):
             return "void"
         pts, side = float(m.group(1)), m.group(2)   # pts = handicap domicile
         adj = (dom + pts) - ext                     # score dom ajuste
+        if adj == 0:
+            return "void"
         if side == "home":
             return "won" if adj > 0 else "lost"
         return "won" if adj < 0 else "lost"         # away = handicap inverse

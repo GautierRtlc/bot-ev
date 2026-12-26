@@ -1031,7 +1031,12 @@ class Engine:
         Freebet ET couverture restent sur les books ANJ : Mystake jamais utilise."""
         now = time.time()
         horizon = now + 72 * 3600
-        fb_books = {target_book} if target_book else set(ANJ_BOOKS)
+        if target_book:
+            if target_book not in ANJ_BOOKS:
+                return []
+            fb_books = {target_book}
+        else:
+            fb_books = set(ANJ_BOOKS)
         out = []
         for slug, snaps in (self._last_snaps or {}).items():
             if len(snaps) < 2:

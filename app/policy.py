@@ -242,11 +242,18 @@ def decide(table, r, settings=None):
         "pin_move": float(pm) if pm is not None else None,
     }
     if t and t["n"] >= min_n:
-        return ("live" if t["post"] >= s["policy_thr"] else "shadow"), info
+        if t["post"] >= s["policy_thr"]:
+            return "live", info
+        info["reason"] = "clv_neg"
+        return "shadow", info
     if mode == "explore" and not book_known:
         return "probe", info
     if t and t["post"] >= s["policy_thr"]:
-        return ("probe" if mode == "explore" else "shadow"), info
+        if mode == "explore":
+            return "probe", info
+        info["reason"] = "policy_strict"
+        return "shadow", info
+    info["reason"] = "clv_neg"
     return "shadow", info
 
 

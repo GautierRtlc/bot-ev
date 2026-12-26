@@ -61,7 +61,20 @@ def _log_handlers():
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                     handlers=_log_handlers())
+# Empeche httpx/httpcore de logger les URLs Telegram contenant le token du bot
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("bot-ev")
+_TAKING_KEYS = set()
+_BG_TASKS = []
+
+
+def _alert_start_ts(r):
+    ts = r.get("start_ts")
+    if ts:
+        return ts
+    raw = r.get("start") or ""
+    return scanner.parse_pin_start(raw) if raw else None
 
 TG_TOKEN = os.environ["TG_TOKEN"]
 CHAT_ID = int(os.environ["TG_CHAT_ID"])
@@ -1007,101 +1020,130 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if action == "take":
         key = parts[1]
+        if key in _TAKING_KEYS:
+            return
         r = PENDING_ALERTS.get(key)
         if not r:
             await q.edit_message_text(q.message.text_html + "\n\n⚠️ <i>Expire (bot redemarre), repasser par /scan.</i>",
                                       parse_mode="HTML")
+            return
+        start_ts = _alert_start_ts(r)
+        if start_ts and time.time() >= start_ts:
+            await q.edit_message_text(
+                q.message.text_html + "\n\n⚠️ <i>Match déjà commencé : pari non enregistré.</i>",
+                parse_mode="HTML", disable_web_page_preview=True,
+                reply_markup=InlineKeyboardMarkup([]))
             return
         if not r.get("stake") or r["stake"] <= 0:
             await q.edit_message_text(
                 q.message.text_html + "\n\n⚠️ <i>Mise nulle : rien n'a ete loge.</i>",
                 parse_mode="HTML", disable_web_page_preview=True)
             return
-        m_parts = r.get("match", "").split(" vs ", 1)
-        if len(m_parts) == 2:
-            dom, ext = m_parts[0], m_parts[1]
-            # Selection deja pariee sur ce match : plus de refus — on propose la
-            # meilleure selection ENCORE DISPONIBLE du meme type de pari (autre
-            # issue du 1N2/ML, autre ligne Over/Under, autre book). Les paris sur
-            # un meme match restent autorises tant que la selection differe ;
-            # seul le doublon exact d'une selection deja pariee est evite.
-            existing = db.has_bet_for_match(
-                dom, ext, choice=r.get("choice"), start_iso=r.get("start"),
-                book=(r.get("book") if db.get_setting("multi_book") == "1" else None))
-            if existing:
-                note = (f"\n\nℹ️ <i>Sélection déjà pariée : #{existing['id']} "
-                        f"({esc(existing['sel'])} @ {existing['odd']:.2f} chez "
-                        f"{esc(existing['book'])}).</i>")
-                alt = None
-                if ENGINE is not None:
-                    alt = await asyncio.to_thread(
-                        ENGINE.best_alternative, r.get("sport", "foot"),
-                        dom, ext, r.get("start_ts"), r.get("choice"))
-                if alt:
-                    import hashlib
-                    alt_key = hashlib.md5(
-                        f"{alt['match']}:{alt['choice']}:{alt['book']}"
-                        .encode("utf-8")).hexdigest()[:16]
-                    remember_alert(alt_key, alt)
-                    await q.edit_message_text(
-                        q.message.text_html + note +
-                        "\n➡️ <b>Meilleure sélection encore disponible sur ce match :</b>",
-                        parse_mode="HTML", disable_web_page_preview=True)
-                    await context.bot.send_message(
-                        CHAT_ID, alert_text(alt), parse_mode="HTML",
-                        disable_web_page_preview=True,
-                        reply_markup=alert_keyboard(alt_key, url=alt.get("url"),
-                                                    book=esc(alt.get("book", "?")),
-                                                    pin_url=alt.get("pin_url")))
-                else:
-                    await q.edit_message_text(
-                        q.message.text_html + note +
-                        "\n<i>Aucune autre sélection EV+ disponible sur ce match "
-                        "pour l'instant.</i>",
-                        parse_mode="HTML", disable_web_page_preview=True)
-                return
-        bet_id = db.add_bet(r, r["stake"])
-        stake_txt = f"{r['stake']:.1f} €".replace(".0 €", " €")
-        # pas de boutons de reglement ici : le match n'est pas joue a la prise
-        # du pari, ils ne serviraient jamais. Le reglement se fait via /pending,
-        # /settle (auto ESPN) ou le rappel du resume quotidien. Clavier vide =
-        # retire aussi les boutons d'alerte (deja pris, le lien book est obsolete).
-        await q.edit_message_text(
-            q.message.text_html + f"\n\n✅ <b>Pari #{bet_id} enregistré ({stake_txt})</b>",
-            parse_mode="HTML", disable_web_page_preview=True,
-            reply_markup=InlineKeyboardMarkup([]))
+        _TAKING_KEYS.add(key)
+        try:
+            m_parts = r.get("match", "").split(" vs ", 1)
+            if len(m_parts) == 2:
+                dom, ext = m_parts[0], m_parts[1]
+                # Selection deja pariee sur ce match : plus de refus — on propose la
+                # meilleure selection ENCORE DISPONIBLE du meme type de pari (autre
+                # issue du 1N2/ML, autre ligne Over/Under, autre book). Les paris sur
+                # un meme match restent autorises tant que la selection differe ;
+                # seul le doublon exact d'une selection deja pariee est evite.
+                existing = db.has_bet_for_match(
+                    dom, ext, choice=r.get("choice"), start_iso=r.get("start"),
+                    book=(r.get("book") if db.get_setting("multi_book") == "1" else None))
+                if existing:
+                    note = (f"\n\nℹ️ <i>Sélection déjà pariée : #{existing['id']} "
+                            f"({esc(existing['sel'])} @ {existing['odd']:.2f} chez "
+                            f"{esc(existing['book'])}).</i>")
+                    alt = None
+                    if ENGINE is not None:
+                        alt = await asyncio.to_thread(
+                            ENGINE.best_alternative, r.get("sport", "foot"),
+                            dom, ext, r.get("start_ts"), r.get("choice"))
+                    if alt:
+                        import hashlib
+                        alt_key = hashlib.md5(
+                            f"{alt['match']}:{alt['choice']}:{alt['book']}"
+                            .encode("utf-8")).hexdigest()[:16]
+                        remember_alert(alt_key, alt)
+                        await q.edit_message_text(
+                            q.message.text_html + note +
+                            "\n➡️ <b>Meilleure sélection encore disponible sur ce match :</b>",
+                            parse_mode="HTML", disable_web_page_preview=True)
+                        await context.bot.send_message(
+                            CHAT_ID, alert_text(alt), parse_mode="HTML",
+                            disable_web_page_preview=True,
+                            reply_markup=alert_keyboard(alt_key, url=alt.get("url"),
+                                                        book=esc(alt.get("book", "?")),
+                                                        pin_url=alt.get("pin_url")))
+                    else:
+                        await q.edit_message_text(
+                            q.message.text_html + note +
+                            "\n<i>Aucune autre sélection EV+ disponible sur ce match "
+                            "pour l'instant.</i>",
+                            parse_mode="HTML", disable_web_page_preview=True)
+                    return
+            bet_id = db.add_bet(r, r["stake"])
+            PENDING_ALERTS.pop(key, None)
+            stake_txt = f"{r['stake']:.1f} €".replace(".0 €", " €")
+            # pas de boutons de reglement ici : le match n'est pas joue a la prise
+            # du pari, ils ne serviraient jamais. Le reglement se fait via /pending,
+            # /settle (auto ESPN) ou le rappel du resume quotidien. Clavier vide =
+            # retire aussi les boutons d'alerte (deja pris, le lien book est obsolete).
+            await q.edit_message_text(
+                q.message.text_html + f"\n\n✅ <b>Pari #{bet_id} enregistré ({stake_txt})</b>",
+                parse_mode="HTML", disable_web_page_preview=True,
+                reply_markup=InlineKeyboardMarkup([]))
+        finally:
+            _TAKING_KEYS.discard(key)
 
     elif action == "sbtake":
         key = parts[1]
+        if key in _TAKING_KEYS:
+            return
         r = PENDING_ALERTS.get(key)
         if not r:
             await q.edit_message_text(q.message.text_html + "\n\n⚠️ <i>Expire (bot redemarre).</i>",
                                       parse_mode="HTML", disable_web_page_preview=True)
             return
-        import math
-        bankroll = float(db.get_setting("bankroll"))
-        total = round(min(0.02 * bankroll, 100), 0)   # 2% du bankroll, cap 100 EUR
-        stakes = [float(math.floor(total * leg["stake_pct"] / 100)) for leg in r["legs"]]
-        if any(s < 1 for s in stakes):
+        start_ts = _alert_start_ts(r)
+        if start_ts and time.time() >= start_ts:
+            await q.edit_message_text(
+                q.message.text_html + "\n\n⚠️ <i>Match déjà commencé : surebet non enregistré.</i>",
+                parse_mode="HTML", disable_web_page_preview=True,
+                reply_markup=InlineKeyboardMarkup([]))
+            return
+        _TAKING_KEYS.add(key)
+        try:
+            import math
+            bankroll = float(db.get_setting("bankroll"))
+            total = round(min(0.02 * bankroll, 100), 0)   # 2% du bankroll, cap 100 EUR
+            stakes = [float(math.floor(total * leg["stake_pct"] / 100)) for leg in r["legs"]]
+            if any(s < 1 for s in stakes):
+                await q.edit_message_text(
+                    q.message.text_html +
+                    f"\n\n⚠️ <i>Bankroll trop faible : une mise tomberait a 0 €. "
+                    f"Rien n'a ete loge — place-le manuellement via /bet si tu y tiens.</i>",
+                    parse_mode="HTML", disable_web_page_preview=True)
+                return
+            lines = []
+            for leg, stake in zip(r["legs"], stakes):
+                bet = {"rencid": r["rencid"], "choice": f"sb:{leg['choice']}",
+                       "sport": r["sport"], "match": r["match"], "league": r["league"],
+                       "sel": f"[SB] {leg['sel']}", "odd": leg["odd"], "book": leg["book"],
+                       "p": 0, "ev": r["profit"], "start": r.get("start", "")}
+                bid = db.add_bet(bet, stake)
+                lines.append(f"  #{bid} {esc(leg['sel'])} @ {leg['odd']:.2f} ({leg['book']}) — {stake:.0f} €")
+            PENDING_ALERTS.pop(key, None)
             await q.edit_message_text(
                 q.message.text_html +
-                f"\n\n⚠️ <i>Bankroll trop faible : une mise tomberait a 0 €. "
-                f"Rien n'a ete loge — place-le manuellement via /bet si tu y tiens.</i>",
-                parse_mode="HTML", disable_web_page_preview=True)
-            return
-        lines = []
-        for leg, stake in zip(r["legs"], stakes):
-            bet = {"rencid": r["rencid"], "choice": f"sb:{leg['choice']}",
-                   "sport": r["sport"], "match": r["match"], "league": r["league"],
-                   "sel": f"[SB] {leg['sel']}", "odd": leg["odd"], "book": leg["book"],
-                   "p": 0, "ev": r["profit"], "start": r.get("start", "")}
-            bid = db.add_bet(bet, stake)
-            lines.append(f"  #{bid} {esc(leg['sel'])} @ {leg['odd']:.2f} ({leg['book']}) — {stake:.0f} €")
-        await q.edit_message_text(
-            q.message.text_html +
-            f"\n\n✅ <b>Surebet pris</b> (total {sum(stakes):.0f} €) :\n" + "\n".join(lines) +
-            f"\n<i>Reglement via /pending (une jambe gagne, l'autre perd).</i>",
-            parse_mode="HTML", disable_web_page_preview=True)
+                f"\n\n✅ <b>Surebet pris</b> (total {sum(stakes):.0f} €) :\n" + "\n".join(lines) +
+                f"\n<i>Reglement via /pending (une jambe gagne, l'autre perd).</i>",
+                parse_mode="HTML", disable_web_page_preview=True,
+                reply_markup=InlineKeyboardMarkup([]))
+        finally:
+            _TAKING_KEYS.discard(key)
 
     elif action == "settle":
         bet_id, status = int(parts[1]), parts[2]
@@ -1448,7 +1490,8 @@ async def cmd_stats(update: Update, context):
         f"━━━━━━━━━━━━━━━━━━\n"
         f"💰 <b>Bankroll actuelle</b> : <b>{br:.2f} €</b>\n\n"
         f"📡 <b>Alertes envoyées</b> : <b>{alerts_total['n']}</b> total"
-        f" • <b>{alerts_week['n']}</b> cette semaine\n"
+        f" • <b>{alerts_week['n']}</b> cette semaine"
+        f" <i>(+{alerts_total.get('shadow_n', 0)} en ombre)</i>\n"
         f"     EV moyen alertes : +{alerts_total['avg_ev'] or 0:.1f}%\n"
         f"✅ <b>Paris pris</b> : <b>{taken_total}</b> ({take_rate:.0f}% des alertes)\n"
         f"━━━━━━━━━━━━━━━━━━\n"
@@ -1536,8 +1579,8 @@ async def cmd_roi(update: Update, context):
         f"🤖 <b>Qualite du signal du bot</b>\n"
         f"<i>CLV = ta cote a l'alerte vs cote juste Pinnacle a la cloture.\n"
         f"Positif sur 50+ alertes = edge prouve, independamment des resultats.</i>\n\n"
-        f"Alertes 7 jours : {week['n']} (EV moyen {week['avg_ev'] or 0:+.1f}%)\n"
-        f"Alertes total : {total['n']}\n\n"
+        f"Alertes 7 jours : {week['n']} envoyées (EV moyen {week['avg_ev'] or 0:+.1f}%, +{week.get('shadow_n', 0)} ombre)\n"
+        f"Alertes total : {total['n']} envoyées (+{total.get('shadow_n', 0)} ombre)\n\n"
         f"{clv_txt}\n"
         + _clv_seg_lines("sport", "Par sport")
         + _clv_seg_lines("market", "Par marche")
@@ -1636,17 +1679,22 @@ async def cmd_reset_db(update: Update, context):
             "⚠️ Cette commande efface TOUT l'historique (paris, alertes, CLV).\n"
             "Pour confirmer : <code>/reset_db CONFIRM</code>", parse_mode="HTML")
         return
-    try:
-        db.backup()          # filet de securite avant effacement
-    except Exception:
-        log.exception("backup avant reset_db")
+    if not db.backup():    # db.backup() retourne None en cas d'echec
+        log.error("backup avant reset_db echoue : reset annule")
+        await update.message.reply_text(
+            "❌ <b>Backup impossible : réinitialisation annulée.</b>",
+            parse_mode="HTML")
+        return
     db.reset_all()
     if ENGINE:
         ENGINE.alerted.clear()
+    d = db.DEFAULT_SETTINGS
+    tier_txt = "Tier 1 actif" if d.get("tier1") == "1" else "Tier 1 inactif"
     await update.message.reply_text(
         "🧹 <b>Base de donnees reinitialisee !</b>\n\n"
         "• Historique des anciens paris et alertes supprime.\n"
-        "• Parametres propres appliques (Bankroll: 300 €, EV min: +1.0%, Tier 1 actif).\n"
+        f"• Parametres par defaut appliques (Bankroll: {d.get('bankroll')} €, "
+        f"EV min: +{d.get('min_ev')}%, {tier_txt}).\n"
         "• Le bot repart de zero sur des signaux propres.",
         parse_mode="HTML", reply_markup=MAIN_KEYBOARD)
 
@@ -1728,13 +1776,14 @@ async def cmd_freebet(update: Update, context):
             continue
         except ValueError:
             pass
-        match_b = next((b for b in engine.BOOKS_ACTIVE if b.lower() == arg.lower()), None)
+        match_b = next((b for b in engine.ANJ_BOOKS if b.lower() == arg.lower()), None)
         if match_b:
             book = match_b
         else:
+            anj_list = "|".join(sorted(engine.ANJ_BOOKS))
             await update.message.reply_text(
-                f"Book inconnu : {esc(arg)}\n"
-                f"Usage : <code>/freebet [Winamax|PMU|Betclic|Unibet|Mystake] [montant]</code>",
+                f"Book ANJ inconnu ou non autorisé pour les freebets : {esc(arg)}\n"
+                f"Usage : <code>/freebet [{anj_list}] [montant]</code>",
                 parse_mode="HTML")
             return
     if stake <= 0:
@@ -1776,8 +1825,15 @@ async def cmd_restart(update: Update, context):
         "🔄 <b>Redémarrage du bot en cours...</b>\n<i>Le bot sera de retour dans quelques secondes.</i>",
         parse_mode="HTML", reply_markup=MAIN_KEYBOARD)
     log.info("redemarrage demande via /restart")
-    await asyncio.sleep(0.8)
-    os._exit(0)
+    if ENGINE is not None:
+        ENGINE.running = False
+    await asyncio.sleep(0.5)
+    for h in logging.getLogger().handlers:
+        try:
+            h.flush()
+        except Exception:
+            pass
+    context.application.stop_running()
 
 
 # ================= main =================
@@ -1787,11 +1843,30 @@ async def post_init(app):
     global APP, MAIN_LOOP
     APP = app
     MAIN_LOOP = asyncio.get_running_loop()
-    asyncio.create_task(engine_loop(app))
-    asyncio.create_task(survival_loop(app))
-    asyncio.create_task(clv_loop(app))
-    asyncio.create_task(daily_summary_loop(app))
-    asyncio.create_task(auto_settle_loop(app))
+    _BG_TASKS.clear()
+    _BG_TASKS.extend([
+        asyncio.create_task(engine_loop(app)),
+        asyncio.create_task(survival_loop(app)),
+        asyncio.create_task(clv_loop(app)),
+        asyncio.create_task(daily_summary_loop(app)),
+        asyncio.create_task(auto_settle_loop(app)),
+    ])
+
+
+async def post_shutdown(app):
+    if ENGINE is not None:
+        ENGINE.running = False
+    for t in list(_BG_TASKS):
+        if not t.done():
+            t.cancel()
+    if _BG_TASKS:
+        await asyncio.gather(*_BG_TASKS, return_exceptions=True)
+    _BG_TASKS.clear()
+    for h in logging.getLogger().handlers:
+        try:
+            h.flush()
+        except Exception:
+            pass
 
 
 def _build_info():
@@ -1826,7 +1901,7 @@ def main():
         has_skip = None
     log.info("bot started | db=%s | alert_skipped=%s | %s",
              db.DB_PATH, has_skip, _build_info())
-    app = Application.builder().token(TG_TOKEN).post_init(post_init).build()
+    app = Application.builder().token(TG_TOKEN).post_init(post_init).post_shutdown(post_shutdown).build()
     app.add_handler(CommandHandler("help", cmd_help, filters=AUTH))
     app.add_handler(CommandHandler("start", cmd_help, filters=AUTH))
     app.add_handler(CommandHandler("scan", cmd_scan, filters=AUTH))

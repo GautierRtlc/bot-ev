@@ -71,6 +71,7 @@ def reset_all():
             DROP TABLE IF EXISTS alerted_matches;
             DROP TABLE IF EXISTS settings;
             DROP TABLE IF EXISTS alert_log;
+            DROP TABLE IF EXISTS alert_skipped;
             DROP TABLE IF EXISTS fade_log;
             DROP TABLE IF EXISTS probe_log;
         """)
@@ -762,9 +763,9 @@ def settle_bet(bet_id, status):
         if not bet or bet["status"] != "open":
             return None
         if status == "won":
-            profit = bet["stake"] * (bet["odd"] - 1)
+            profit = round(bet["stake"] * (bet["odd"] - 1), 2)
         elif status == "lost":
-            profit = -bet["stake"]
+            profit = round(-bet["stake"], 2)
         else:  # void
             profit = 0.0
         # garde-fou anti double reglement : la ligne doit encore etre ouverte
@@ -997,9 +998,16 @@ def survival_summary_by(dimension):
 def alert_counts(since_ts=0):
     with conn() as c:
         row = c.execute(
-            "SELECT COUNT(*) AS n, AVG(ev) AS avg_ev FROM alert_log WHERE created_at > ?",
+            "SELECT COUNT(*) AS n, AVG(ev) AS avg_ev FROM alert_log "
+            "WHERE created_at > ? AND COALESCE(shadow, 0) = 0",
             (since_ts,)).fetchone()
-        return dict(row)
+        sh = c.execute(
+            "SELECT COUNT(*) AS n FROM alert_log "
+            "WHERE created_at > ? AND COALESCE(shadow, 0) = 1",
+            (since_ts,)).fetchone()
+        out = dict(row)
+        out["shadow_n"] = sh["n"] if sh else 0
+        return out
 
 
 def stats():
