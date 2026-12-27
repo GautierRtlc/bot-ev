@@ -134,6 +134,7 @@ class Engine:
         self._dd_alerted = False
         self._budget = float("inf")   # budget d'exposition restant (24 h glissantes)
         self._last_snaps = {}         # slug -> {book: snap} du dernier cycle (pour /freebet)
+        self._last_snaps_ts = {}      # slug -> ts de mise a jour de _last_snaps
 
     # ---------- pinnacle ----------
     def _refresh_pinnacle(self, slugs, tier1=False):
@@ -479,7 +480,9 @@ class Engine:
                                    suffix=suffix, extra=extra)
 
             # snapshots conserves pour le convertisseur freebet (/freebet)
+            # et pour la cote book a la cloture (relecture sans reseau)
             self._last_snaps[slug] = snaps
+            self._last_snaps_ts[slug] = time.time()
 
         # Traitement par sport des que ses lectures sont toutes terminees :
         # une alerte n'attend plus les books/sports les plus lents du cycle.
@@ -1019,6 +1022,48 @@ class Engine:
                     c_ah[k_a].append((line["away"], book, e, f"{ref['away']} {-hcap:+g}"))
             if c_ah[k_h] and c_ah[k_a]:
                 yield f"ah|{hcap}", "ah", f"Handicap asiatique {hcap:+g}", (k_h, k_a), c_ah
+
+    def last_book_odd(self, book, sport, home, away, start_ts, choice, max_age_s=600):
+        """Cote d'une selection dans le dernier snapshot moteur (aucune lecture
+        reseau). Sert de stat secondaire a la cloture ; None si absent ou trop vieux."""
+        snap_ts = (getattr(self, "_last_snaps_ts", None) or {}).get(sport)
+        if not snap_ts or time.time() - snap_ts > max_age_s:
+            return None
+        snap = ((self._last_snaps or {}).get(sport) or {}).get(book) or {}
+        if not snap or not home or not away:
+            return None
+        nd, ne = scanner.norm(home), scanner.norm(away)
+        best, best_score, second_score = None, 0.0, 0.0
+        for e in snap.values():
+            ts = e.get("start_ts")
+            if start_ts and ts and abs(ts - start_ts) > scanner.TIME_TOLERANCE:
+                continue
+            nh = e.get("nhome") or scanner.norm(e.get("home", ""))
+            na = e.get("naway") or scanner.norm(e.get("away", ""))
+            score = (scanner.similarity(nd, nh) + scanner.similarity(ne, na)) / 2
+            if score > best_score:
+                best, best_score, second_score = e, score, best_score
+            elif score > second_score:
+                second_score = score
+        if best is None or best_score < scanner.MATCH_THRESHOLD:
+            return None
+        if (not start_ts or not best.get("start_ts")) and second_score >= best_score - 5:
+            return None
+        mk = best.get("markets") or {}
+        odd = None
+        if choice in ("1", "0", "2"):
+            odd = (mk.get("main") or {}).get(choice)
+        elif choice.startswith("ou"):
+            m = re.match(r"^ou([\d.]+)(over|under)$", choice)
+            if m:
+                odd = ((mk.get("ou") or {}).get(float(m.group(1)))) or {}
+                odd = odd.get(m.group(2))
+        elif choice.startswith("ah"):
+            m = re.match(r"^ah(-?[\d.]+)(home|away)$", choice)
+            if m:
+                odd = ((mk.get("ah") or {}).get(float(m.group(1)))) or {}
+                odd = odd.get(m.group(2))
+        return float(odd) if odd else None
 
     def find_freebets(self, target_book=None, stake=10.0, min_rate=55.0, limit=5):
         """Convertisseur Freebet SNR (2 issues : ML 2-voies, O/U, AH) sur le dernier snapshot.

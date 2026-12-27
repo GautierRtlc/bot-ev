@@ -365,18 +365,16 @@ async def _capture_clv(table, b, now_ts):
         scanner.get_closing_odds, b["sport"],
         *b["match"].split(" vs ", 1), start_ts, b["choice"], b.get("pin_id"))
     await asyncio.sleep(0.3 if table == "probe_log" else 1.0)
-    # data secondaire : cote du book lui-meme avant le coup d'envoi
-    # (apres, la ligne passe en live ou est suspendue). [probe-anj] : inutile pour probe_log
-    # (evite une lecture de book par ligne et protege la fenetre de capture des vraies alertes)
+    # data secondaire : cote du book lui-meme avant le coup d'envoi, reprise du
+    # dernier snapshot moteur (aucune lecture book/reseau ici : la bande passante
+    # reste pour le scan). None si le snapshot est absent ou trop vieux.
     book_odd = None
     if now_ts <= start_ts and b.get("book") and table != "probe_log":
-        # NB : parentheses obligatoires. `await f()[0]` indexe la coroutine
-        # AVANT l'await -> TypeError, qui tuait toute la passe CLV.
-        book_odd = (await asyncio.to_thread(
-            books.confirm_book, b["book"], b["sport"],
-            *b["match"].split(" vs ", 1), start_ts,
-            b["choice"]))[0]
-        await asyncio.sleep(0.5)
+        match = b.get("match") or ""
+        if ENGINE is not None and " vs " in match:
+            home, away = match.split(" vs ", 1)
+            book_odd = ENGINE.last_book_odd(
+                b["book"], b.get("sport", ""), home, away, start_ts, b.get("choice", ""))
     if closing:
         clv = db.set_clv(table, b["id"], closing, b["odd"], book_odd,
                          clv_late=late)
