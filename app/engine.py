@@ -36,6 +36,8 @@ BOOK_SILENT_S = 900        # book muet depuis 15 min -> message de sante a l'uti
 # Pinnacle pour des lignes qui bougent lentement.
 TENNIS_OU_TTL_S = 90
 TENNIS_OU_MAX_PER_CYCLE = 30
+TENNIS_OU_TTL_FAR_S = 300          # matchs lointains : lignes lentes, cache plus long
+TENNIS_OU_FAR_MAX_PER_CYCLE = 6    # et budget reduit par cycle
 
 
 def _choice_fam(choice):
@@ -128,6 +130,7 @@ class Engine:
         # totals JEUX tennis : mid -> (ts lecture, {pts: ligne})
         self._tennis_ou = {}
         self._tennis_ou_fetched = 0
+        self._tennis_ou_far_fetched = 0
         self._dd_alerted = False
         self._budget = float("inf")   # budget d'exposition restant (24 h glissantes)
         self._last_snaps = {}         # slug -> {book: snap} du dernier cycle (pour /freebet)
@@ -352,6 +355,7 @@ class Engine:
 
         now = time.time()
         self._tennis_ou_fetched = 0
+        self._tennis_ou_far_fetched = 0
         self._probe_refresh_budget = 3
         # Lecture en parallele de tous les (book, slug) pour une reactivite maximale
 
@@ -678,13 +682,19 @@ class Engine:
         if not mid:
             return
         now = time.time()
+        far = books._enrich_is_far(scanner.parse_pin_start(pin.get("start")), now)
         hit = self._tennis_ou.get(mid)
-        if hit and now - hit[0] < TENNIS_OU_TTL_S:
+        if hit and now - hit[0] < (TENNIS_OU_TTL_FAR_S if far else TENNIS_OU_TTL_S):
             lines = hit[1]
         else:
-            if self._tennis_ou_fetched >= TENNIS_OU_MAX_PER_CYCLE:
-                return
-            self._tennis_ou_fetched += 1
+            if far:
+                if self._tennis_ou_far_fetched >= TENNIS_OU_FAR_MAX_PER_CYCLE:
+                    return
+                self._tennis_ou_far_fetched += 1
+            else:
+                if self._tennis_ou_fetched >= TENNIS_OU_MAX_PER_CYCLE:
+                    return
+                self._tennis_ou_fetched += 1
             try:
                 markets, _age = scanner.pin_match_related(mid)
             except Exception:

@@ -52,6 +52,33 @@ WINA_ENRICH_MAX = 50
 # compte les echecs et previent l'utilisateur via un message de sante).
 STALE_CACHE_MAX = 300
 
+# Enrichissement O/U-AH (pages match) : priorite aux matchs proches. Au-dela
+# de ENRICH_NEAR_S, cap reduit (max // ENRICH_FAR_DIV) et cache plus long :
+# les lignes d'un match a J-1/J-2 bougent lentement.
+ENRICH_NEAR_S = 6 * 3600
+ENRICH_FAR_DIV = 4
+ENRICH_FAR_TTL = 300
+
+
+def _enrich_is_far(start, now_ts):
+    return (not start) or start > now_ts + ENRICH_NEAR_S
+
+
+def _enrich_ttl(start, now_ts, ttl_near):
+    """TTL du cache match : normal si proche, allonge pour un match lointain."""
+    return max(ttl_near, ENRICH_FAR_TTL) if _enrich_is_far(start, now_ts) else ttl_near
+
+
+def _select_enrich(items, now_ts, max_n):
+    """Selection des matchs a enrichir : tri par imminence, cap complet pour
+    les matchs proches, cap reduit pour les lointains, total <= max_n."""
+    near, far = [], []
+    for it in sorted(items, key=lambda x: x[0]):
+        (far if _enrich_is_far(it[0], now_ts) else near).append(it)
+    take_near = near[:max_n]
+    far_cap = min(max(1, max_n // ENRICH_FAR_DIV), max_n - len(take_near))
+    return take_near + (far[:far_cap] if far_cap > 0 else [])
+
 
 class BookUnavailable(Exception):
     """Lecteur en echec prolonge : pas de donnees fraiches disponibles."""
@@ -242,9 +269,12 @@ def read_winamax(sport_slug, force=False):
         else:
             continue
         mid_i = int(mid)
+        start = m.get("matchStart")
         cached_m = _wina_match_cache.get(mid_i)
-        ou = cached_m["ou"] if cached_m and now_ts - cached_m["ts"] < WINA_MATCH_TTL else None
-        ah = cached_m["ah"] if cached_m and now_ts - cached_m["ts"] < WINA_MATCH_TTL else None
+        fresh_m = (cached_m and now_ts - cached_m["ts"]
+                   < _enrich_ttl(start, now_ts, WINA_MATCH_TTL))
+        ou = cached_m["ou"] if fresh_m else None
+        ah = cached_m["ah"] if fresh_m else None
         snap[mid_i] = {
             "home": dom, "away": ext,
             "nhome": scanner.norm(dom), "naway": scanner.norm(ext),
@@ -255,12 +285,11 @@ def read_winamax(sport_slug, force=False):
             "_ah": ah,
         }
         if ou is None:
-            start = m.get("matchStart") or now_ts + 999999
-            if start >= now_ts + 300:     # ne pas gaspiller le quota sur des matchs live/imminents
-                to_enrich.append((start, mid_i))
-    # Enrichissement parallele des matchs les plus proches (plafond anti-ban)
-    to_enrich.sort()
-    to_fetch = [mid for _, mid in to_enrich[:WINA_ENRICH_MAX]]
+            st = start or now_ts + 999999
+            if st >= now_ts + 300:     # ne pas gaspiller le quota sur des matchs live/imminents
+                to_enrich.append((st, mid_i))
+    # Enrichissement parallele : proches d'abord, cap reduit pour les lointains
+    to_fetch = [mid for _, mid in _select_enrich(to_enrich, now_ts, WINA_ENRICH_MAX)]
     if to_fetch:
         from concurrent.futures import ThreadPoolExecutor, as_completed
         with ThreadPoolExecutor(max_workers=4, thread_name_prefix="wina_enrich") as ex:
@@ -677,19 +706,18 @@ def read_betclic(sport_slug, force=False):
         for mid, e in snap.items():
             if f"-m{mid}" not in e.get("url", ""):
                 continue
+            st = e.get("start_ts") or now_ts + 999999
             cm = _betclic_match_cache.get(mid)
-            if cm and now_ts - cm["ts"] < BETCLIC_MATCH_TTL:
+            if cm and now_ts - cm["ts"] < _enrich_ttl(st, now_ts, BETCLIC_MATCH_TTL):
                 if cm["ou"]:
                     e["markets"]["ou"] = cm["ou"]
-            else:
-                st = e.get("start_ts") or now_ts + 999999
-                if st >= now_ts + 300:
-                    to_enrich.append((st, mid, e["url"]))
-        to_enrich.sort()
-        if to_enrich[:BETCLIC_ENRICH_MAX]:
+            elif st >= now_ts + 300:
+                to_enrich.append((st, mid, e["url"]))
+        selected = _select_enrich(to_enrich, now_ts, BETCLIC_ENRICH_MAX)
+        if selected:
             with ThreadPoolExecutor(max_workers=4, thread_name_prefix="betclic_ou") as ex:
                 futs = {ex.submit(_betclic_enrich_match, mid, url): mid
-                        for _, mid, url in to_enrich[:BETCLIC_ENRICH_MAX]}
+                        for _, mid, url in selected}
                 for f in as_completed(futs):
                     mid = futs[f]
                     try:
@@ -997,22 +1025,22 @@ def read_unibet(sport_slug, force=False):
         to_enrich = []
         for uid, e in snap.items():
             cm = _unibet_match_cache.get(uid)
-            if cm and now_ts - cm["ts"] < UNIBET_MATCH_TTL:
+            st = (e.get("start_ts") or (cm.get("start_ts") if cm else None)
+                  or now_ts + 999999)
+            if cm and now_ts - cm["ts"] < _enrich_ttl(st, now_ts, UNIBET_MATCH_TTL):
                 if cm["ou"]:
                     e["markets"]["ou"] = cm["ou"]
                 if cm.get("ah"):
                     e["markets"]["ah"] = cm["ah"]
                 if cm["start_ts"] and not e.get("start_ts"):
                     e["start_ts"] = cm["start_ts"]
-            else:
-                st = e.get("start_ts") or now_ts + 999999
-                if st >= now_ts + 300:
-                    to_enrich.append((st, uid, e["url"]))
-        to_enrich.sort()
-        if to_enrich[:UNIBET_ENRICH_MAX]:
+            elif st >= now_ts + 300:
+                to_enrich.append((st, uid, e["url"]))
+        selected = _select_enrich(to_enrich, now_ts, UNIBET_ENRICH_MAX)
+        if selected:
             with ThreadPoolExecutor(max_workers=4, thread_name_prefix="unibet_ou") as ex:
                 futs = {ex.submit(_unibet_enrich_match, uid, url): uid
-                        for _, uid, url in to_enrich[:UNIBET_ENRICH_MAX]}
+                        for _, uid, url in selected}
                 for f in as_completed(futs):
                     uid = futs[f]
                     try:
