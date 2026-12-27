@@ -112,6 +112,32 @@ class TestProbe(unittest.TestCase):
         db.set_clv("probe_log", rid, 1.98, 2.02)
         self.assertAlmostEqual(self.rows()[0]["clv"], (2.02 / 1.98 - 1) * 100, places=6)
 
+    def test_default_probes_only_unibet(self):
+        db.reset_all()
+        self.assertEqual(db.get_setting("probe_books"), "Unibet")
+
+    def test_migration_narrows_legacy_probe_books_once(self):
+        orig = db.DB_PATH
+        try:
+            for legacy, expected in (("Winamax,PMU,Betclic,Unibet", "Unibet"),
+                                     ("PMU,Unibet", "PMU,Unibet")):
+                tmp = tempfile.mkdtemp()
+                db.DB_PATH = os.path.join(tmp, "legacy.db")
+                con = sqlite3.connect(db.DB_PATH)
+                con.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+                con.execute("INSERT INTO settings(key, value) VALUES ('probe_books', ?)",
+                            (legacy,))
+                con.commit()
+                con.close()
+                db.init()
+                self.assertEqual(db.get_setting("probe_books"), expected)
+                # un reglage explicite posterieur n'est jamais ecrase par init()
+                db.set_setting("probe_books", "Winamax,PMU,Betclic,Unibet")
+                db.init()
+                self.assertEqual(db.get_setting("probe_books"), "Winamax,PMU,Betclic,Unibet")
+        finally:
+            db.DB_PATH = orig
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -134,6 +134,7 @@ class TestCycle(unittest.TestCase):
     def test_probe_rows_carry_others(self):
         e, got, snaps, pin = _setup("1")
         db.set_setting("probe_min_ev", "0.5")
+        db.set_setting("probe_books", "Winamax")
         _run(e, snaps, pin)
         with db.conn() as c:
             rows = [dict(r) for r in c.execute("SELECT book, others FROM probe_log")]

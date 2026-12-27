@@ -37,7 +37,8 @@ DEFAULT_SETTINGS = {
     "dd_stop_pct": "25",    # drawdown (% depuis le pic) au-dela duquel plus aucune alerte ; 0 = off
     # [probe-anj] collecte silencieuse : candidats des books ANJ entre probe_min_ev et min_ev,
     # journalises dans probe_log (jamais envoyes) pour mesurer leur CLV. 0 = desactive.
-    "probe_books": "Winamax,PMU,Betclic,Unibet",
+    # Concentre sur Unibet : seul book ANJ dont les probes ont un CLV positif.
+    "probe_books": "Unibet",
     "probe_min_ev": "0.5",
     # [multi-book] 1 = une alerte ANJ SEPAREE meme si Mystake a la meilleure cote sur la meme
     # selection (la mise est partagee entre les deux alertes) ; 0 = ancien comportement
@@ -231,6 +232,13 @@ def init():
         cols = {r["name"] for r in c.execute("PRAGMA table_info(probe_log)")}
         if cols and "pin_age_s" not in cols:
             c.execute("ALTER TABLE probe_log ADD COLUMN pin_age_s REAL")
+        # migration ponctuelle : probes concentrees sur Unibet. Ne touche que
+        # l'ancien defaut intact (les 4 books ANJ sondes) ; un reglage choisi
+        # ensuite par l'utilisateur n'est jamais ecrase.
+        if not c.execute("SELECT 1 FROM settings WHERE key='migr_probe_unibet'").fetchone():
+            c.execute("INSERT INTO settings(key, value) VALUES ('migr_probe_unibet', '1')")
+            c.execute("UPDATE settings SET value='Unibet' WHERE key='probe_books' "
+                      "AND value='Winamax,PMU,Betclic,Unibet'")
         # migration : audit de la relecture d'envoi du BOOK.
         # odd_scan = cote du scan moteur AVANT relecture : si elle differe de
         #            odd, la relecture a corrige une cote deja perimee (preuve
