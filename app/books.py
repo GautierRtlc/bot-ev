@@ -532,11 +532,14 @@ def read_pmu(sport_slug, force=False):
 BETCLIC_SECTIONS = {
     "foot": "football-sfootball", "tennis": "tennis-stennis",
     "basket": "basketball-sbasketball", "hockey": "hockey-sur-glace-sice-hockey",
-    "foot-us": "football-americain-samerican-football", "volley": "volleyball-svolleyball",
-    "hand": "handball-shandball", "baseball": "baseball-sbaseball",
-    "mma": "mma-smartial", "boxe": "boxe-sboxing",
+    "volley": "volleyball-svolleyball", "hand": "handball-shandball",
+    "baseball": "baseball-sbaseball", "boxe": "boxe-sboxing",
     "rugby": "rugby-a-xv-srugby-union",
 }
+# Betclic foot-us/mma retires : leurs pages ne renvoient aucun match (0 lu).
+# Enrichissement O/U utile seulement sur les sports ou Betclic publie ces marches
+# (tennis : aucune ligne O/U lue malgre les lectures de pages match -> coupe).
+BETCLIC_OU_SPORTS = {"foot", "basket"}
 BETCLIC_UA = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/155.0.0.0 Mobile Safari/537.36")
 _betclic_cache = {}
@@ -672,6 +675,7 @@ def read_betclic(sport_slug, force=False):
         if not force and cached and time.time() - cached["ts"] < BETCLIC_TTL:
             return cached["snap"]
     import re as _re
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     snap = {}
     try:
         r = cr.get(f"https://m.betclic.fr/{section}", impersonate="chrome124",
@@ -686,7 +690,6 @@ def read_betclic(sport_slug, force=False):
         comp_urls |= set(_re.findall(rf'href="(/{section}/[a-z0-9\-]+-c\d+)"', r.text))
         comp_list = sorted(comp_urls)[:BETCLIC_MAX_COMPS]
         if comp_list:
-            from concurrent.futures import ThreadPoolExecutor, as_completed
             def _fetch_betclic_comp(comp):
                 try:
                     rc = cr.get(f"https://m.betclic.fr{comp}", impersonate="chrome124",
@@ -701,9 +704,10 @@ def read_betclic(sport_slug, force=False):
                 for f in as_completed(futs):
                     snap.update(f.result())
         # Enrichissement O/U sur les matchs les plus proches ayant une URL match
+        # (sports ou Betclic publie effectivement des lignes O/U uniquement)
         now_ts = time.time()
         to_enrich = []
-        for mid, e in snap.items():
+        for mid, e in (snap.items() if sport_slug in BETCLIC_OU_SPORTS else ()):
             if f"-m{mid}" not in e.get("url", ""):
                 continue
             st = e.get("start_ts") or now_ts + 999999

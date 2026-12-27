@@ -81,5 +81,49 @@ class TestEnrichSelection(unittest.TestCase):
             books._wina_cache.pop("foot", None)
 
 
+class TestBetclicEmptyReads(unittest.TestCase):
+    def test_unsupported_sections_skip_network(self):
+        self.assertNotIn("foot-us", books.BETCLIC_SECTIONS)
+        self.assertNotIn("mma", books.BETCLIC_SECTIONS)
+        called = []
+
+        def get(*a, **k):
+            called.append(a)
+            return SimpleNamespace(status_code=200, text="")
+
+        with mock.patch.object(books, "cr", SimpleNamespace(get=get)):
+            self.assertEqual(books.read_betclic("foot-us", force=True), {})
+            self.assertEqual(books.read_betclic("mma", force=True), {})
+        self.assertEqual(called, [])
+
+    def test_tennis_skips_ou_enrichment_but_foot_keeps_it(self):
+        now = time.time()
+        fake_cr = SimpleNamespace(get=lambda *a, **k: SimpleNamespace(status_code=200, text=""))
+        entry = {42: {"home": "A", "away": "B", "nhome": "a", "naway": "b",
+                      "start_ts": now + 3600, "url": "https://www.betclic.fr/x-m42",
+                      "markets": {"main": {"1": 2.0, "2": 2.0}}}}
+        fetched = []
+
+        def fake_enrich(mid, url, force=False):
+            fetched.append(mid)
+            return {2.5: {"over": 1.9, "under": 1.9}}
+
+        try:
+            with mock.patch.object(books, "cr", fake_cr), \
+                    mock.patch.object(books, "_betclic_parse_page", return_value=entry), \
+                    mock.patch.object(books, "_betclic_enrich_match", side_effect=fake_enrich), \
+                    mock.patch.object(books, "BETCLIC_MAX_COMPS", 0):
+                books._betclic_cache.clear()
+                snap_t = books.read_betclic("tennis", force=True)
+                self.assertEqual(fetched, [])
+                self.assertNotIn("ou", snap_t[42]["markets"])
+                books._betclic_cache.clear()
+                snap_f = books.read_betclic("foot", force=True)
+                self.assertEqual(fetched, [42])
+                self.assertIn(2.5, snap_f[42]["markets"]["ou"])
+        finally:
+            books._betclic_cache.clear()
+
+
 if __name__ == "__main__":
     unittest.main()
