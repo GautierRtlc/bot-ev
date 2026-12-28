@@ -29,10 +29,10 @@ log = logging.getLogger("books")
 WINA_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
            "(KHTML, like Gecko) Chrome/130.0 Safari/537.36")
 # IDs verifies dans le PRELOADED_STATE (state['sports']).
-# hockey exclu : marche principal Winamax = 3 issues temps reglementaire,
-# incomparable a la moneyline Pinnacle 2 issues OT incluse (comme PMU).
-# hand exclu aussi : marche principal books = 1N2 (3 issues), Pinnacle ML = 2 issues.
-WINA_SPORT_IDS = {"foot": 1, "basket": 2, "baseball": 3, "tennis": 5,
+# hockey = 4 : marche principal "Resultat" 3 issues temps reglementaire,
+# comparable a Pinnacle period 6.
+# hand exclu : marche principal books = 1N2 (3 issues), Pinnacle ML = 2 issues.
+WINA_SPORT_IDS = {"foot": 1, "basket": 2, "baseball": 3, "hockey": 4, "tennis": 5,
                   "boxe": 10, "rugby": 12, "foot-us": 16, "volley": 23,
                   "mma": 117}
 
@@ -429,10 +429,9 @@ def read_pmu(sport_slug, force=False):
         return {}
 
     # structure du marche attendu par sport : doit correspondre au moneyline Pinnacle
-    # (foot = 3 issues reglementaire OK ; hockey PMU = 3 issues reglementaire alors que
-    #  Pinnacle = 2 issues OT incluse -> INCOMPARABLE, hockey exclu du lecteur PMU)
+    # (foot/hockey = 3 issues temps reglementaire, aligne sur Pinnacle period 0 / 6)
     draw_expected = scanner.SPORTS.get(sport_slug, {}).get("draw", False)
-    if sport_slug in ("hockey", "hand"):   # structures incompatibles avec la ML Pinnacle
+    if sport_slug in ("hand",):   # 1N2 book vs ML Pinnacle 2 issues : incomparable
         return {}
 
     snap = {}
@@ -601,7 +600,10 @@ def _betclic_parse_page(html, section):
         if "1" not in market or "2" not in market:
             continue
         # url : lien -m<mid> si present dans la page, sinon rien
-        url_m = _re.search(rf'href="(/{section}/[a-z0-9\-]+-c\d+/[a-z0-9\-]+-m{mid})"', html)
+        # (le slug de section des liens Betclic peut differer de celui de l'URL :
+        #  ex. hockey-sur-glace-sice_hockey vs hockey-sur-glace-sice-hockey)
+        url_m = _re.search(
+            rf'href="(/[a-z0-9_\-]+/[a-z0-9_\-]+-c\d+/[a-z0-9_\-]+-m{mid})"', html)
         url = f"https://www.betclic.fr{url_m.group(1)}" if url_m else f"https://www.betclic.fr/{section}"
         out[mid] = {
             "home": home, "away": away,
@@ -663,6 +665,23 @@ def _betclic_enrich_match(mid, url, force=False):
     return ou
 
 
+def _betclic_comp_urls(html_text, section):
+    """URLs des pages competition d'une section Betclic.
+    Deux sources : liens href, et ids du JSON inline (dont le format hockey
+    'competitionId + sportCode ice_hockey' qui n'a pas de bloc 'competition')."""
+    import re as _re
+    comp_ids = set(_re.findall(r'"competition"\s*:\s*\{"id"\s*:\s*"(\d+)"', html_text))
+    comp_ids |= set(_re.findall(
+        r'"competitionId"\s*:\s*"?(\d+)"?(?=[^{}]{0,400}?"sportCode"\s*:\s*"ice_hockey")',
+        html_text))
+    comp_ids |= set(_re.findall(
+        r'"sportCode"\s*:\s*"ice_hockey"[^{}]{0,400}?"competitionId"\s*:\s*"?(\d+)"?',
+        html_text))
+    comp_urls = {f"/{section}/x-c{cid}" for cid in comp_ids}
+    comp_urls |= set(_re.findall(rf'href="(/{section}/[a-z0-9_\-]+-c\d+)"', html_text))
+    return sorted(comp_urls)
+
+
 def read_betclic(sport_slug, force=False):
     """Snapshot Betclic : crawl leger des pages competition (cotes inline). Cache 75 s."""
     if cr is None:
@@ -685,10 +704,7 @@ def read_betclic(sport_slug, force=False):
         snap.update(_betclic_parse_page(r.text, section))
         # decouverte via les competition ids du JSON inline (plus complets que les liens)
         # l'URL accepte un slug arbitraire : /x-c<id> fonctionne
-        comp_ids = set(_re.findall(r'"competition"\s*:\s*\{"id"\s*:\s*"(\d+)"', r.text))
-        comp_urls = {f"/{section}/x-c{cid}" for cid in comp_ids}
-        comp_urls |= set(_re.findall(rf'href="(/{section}/[a-z0-9\-]+-c\d+)"', r.text))
-        comp_list = sorted(comp_urls)[:BETCLIC_MAX_COMPS]
+        comp_list = _betclic_comp_urls(r.text, section)[:BETCLIC_MAX_COMPS]
         if comp_list:
             def _fetch_betclic_comp(comp):
                 try:
@@ -755,8 +771,8 @@ _unibet_match_cache = {}
 UNIBET_MATCH_TTL = 60
 UNIBET_ENRICH_MAX = 25
 # sports dont l'ordre/structure des cotes HTML Unibet n'est PAS le simple 1(/N)/2 :
-# hockey (3 issues regl.), rugby (ordre different), foot-us (cotes multiples)
-UNIBET_UNSUPPORTED = {"hockey", "rugby", "foot-us", "hand"}
+# rugby (ordre different), foot-us (cotes multiples)
+UNIBET_UNSUPPORTED = {"rugby", "foot-us", "hand"}
 
 
 def _unibet_parse_page(html, section, draw_expected):

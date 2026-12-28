@@ -158,6 +158,7 @@ def _fetch_espn_scores(sport, date_str):
                 comp = e.get("competitions", [{}])[0]
                 home_team, away_team = None, None
                 score_h, score_a = None, None
+                ls_h, ls_a = [], []
                 for c in comp.get("competitors", []):
                     try:
                         sc = int(c.get("score") or 0)
@@ -166,14 +167,30 @@ def _fetch_espn_scores(sport, date_str):
                     if c.get("homeAway") == "home":
                         home_team = c.get("team", {}).get("displayName", "")
                         score_h = sc
+                        ls_h = c.get("linescores") or []
                     else:
                         away_team = c.get("team", {}).get("displayName", "")
                         score_a = sc
+                        ls_a = c.get("linescores") or []
+                # hockey : les marches books/Pinnacle sont sur le temps reglementaire
+                # (60 min). Le score ESPN final inclut prolongation / tirs au but :
+                # on somme les 3 premiers tiers-temps, sinon on laisse le pari ouvert.
+                reg_h = reg_a = None
+                if sport == "hockey" and len(ls_h) >= 3 and len(ls_a) >= 3:
+                    vh = [p.get("value") for p in ls_h[:3]]
+                    va = [p.get("value") for p in ls_a[:3]]
+                    if all(v is not None for v in vh) and all(v is not None for v in va):
+                        try:
+                            reg_h = int(sum(float(v) for v in vh))
+                            reg_a = int(sum(float(v) for v in va))
+                        except (TypeError, ValueError):
+                            reg_h = reg_a = None
                 if home_team and away_team:
                     results.append({
                         "home": home_team, "away": away_team,
                         "nhome": scanner.norm(home_team), "naway": scanner.norm(away_team),
                         "score_home": score_h, "score_away": score_a,
+                        "reg_home": reg_h, "reg_away": reg_a,
                         "completed": completed,
                         "cancelled": is_cancelled,
                         "extra_time": extra_time,
@@ -266,6 +283,12 @@ def find_match_result(sport, team_dom, team_ext, start_iso, tennis_line=None):
         return 0, 0, True
     if not best["completed"]:
         return None
+    if sport == "hockey":
+        if best.get("reg_home") is None or best.get("reg_away") is None:
+            log.info("reglement hockey ignore (pas de detail par tiers-temps) : %s vs %s",
+                     best["home"], best["away"])
+            return None
+        return best["reg_home"], best["reg_away"], False
     if sport == "foot" and best.get("extra_time"):
         log.info("reglement foot ignore (prolongations/tirs au but, score non 90 min) : %s vs %s",
                  best["home"], best["away"])

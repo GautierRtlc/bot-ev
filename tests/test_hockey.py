@@ -1,12 +1,18 @@
-"""Tests du support hockey : Pinnacle period 6 (1N2 temps reglementaire)."""
+"""Tests du support hockey : Pinnacle period 6 (1N2 temps reglementaire),
+lecteurs ANJ, alias et reglement sur le temps reglementaire."""
 import os
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
+os.environ.setdefault("DB_PATH", os.path.join(tempfile.mkdtemp(), "t.db"))
 
+import books     # noqa: E402
+import engine    # noqa: E402
 import scanner   # noqa: E402
+import settle    # noqa: E402
 
 
 def _mk(period, mtype="moneyline", alt=False, prices=None, mid=99):
@@ -105,6 +111,233 @@ class TestHockeyPinnaclePeriod(unittest.TestCase):
         args, kwargs = pm.call_args
         self.assertEqual(kwargs.get("draw"), True)
         self.assertEqual(kwargs.get("period"), 6)
+
+
+class TestHockeyReaders(unittest.TestCase):
+    def test_winamax_hockey_enabled_and_parses_totals_handicap(self):
+        self.assertEqual(books.WINA_SPORT_IDS.get("hockey"), 4)
+        state = {
+            "bets": {
+                "1": {"template": "OverUnder", "betTypeName": "Nombre de buts",
+                      "specialBetValue": "total=5.5", "outcomes": [1, 2]},
+                # total d'une equipe : doit etre ignore
+                "2": {"template": "OverUnder", "betTypeName": "Nombre de buts de K-Espoo",
+                      "specialBetValue": "total=2.5", "outcomes": [3, 4]},
+                # total d'un tiers-temps : doit etre ignore
+                "3": {"template": "OverUnder", "betTypeName": "1er tiers-temps - Nombre de buts",
+                      "specialBetValue": "periodnr=1|total=1.5", "outcomes": [5, 6]},
+                "4": {"template": "asian_handicap", "betTypeName": "Écart de buts (handicap)",
+                      "specialBetValue": "hcp=-1.5", "outcomes": [7, 8]},
+                # handicap d'un tiers-temps : doit etre ignore
+                "5": {"template": "asian_handicap",
+                      "betTypeName": "1er tiers-temps - Écart de buts (handicap)",
+                      "specialBetValue": "periodnr=1|hcp=0.5", "outcomes": [9, 10]},
+            },
+            "outcomes": {
+                "1": {"code": "over"}, "2": {"code": "under"},
+                "3": {"code": "over"}, "4": {"code": "under"},
+                "5": {"code": "over"}, "6": {"code": "under"},
+                "7": {"code": "yes"}, "8": {"code": "no"},
+                "9": {"code": "yes"}, "10": {"code": "no"},
+            },
+            "odds": {"1": "2.05", "2": "1.50", "3": "1.80", "4": "1.90",
+                     "5": "1.70", "6": "2.00", "7": "3.00", "8": "1.26",
+                     "9": "1.90", "10": "1.80"},
+        }
+        ou, ah = books._wina_parse_match_markets(state)
+        self.assertEqual(ou, {5.5: {"over": 2.05, "under": 1.50}})
+        self.assertEqual(ah, {-1.5: {"home": 3.00, "away": 1.26}})
+
+    def test_pmu_hockey_three_way_totals_handicap(self):
+        payload = {"events": [{
+            "event": {"id": 1028022282, "homeName": "Kiekko-Espoo", "awayName": "Tappara",
+                      "start": "2026-12-28T15:30:00Z",
+                      "path": [{"name": "Finlande"}, {"name": "Liiga"}]},
+            "betOffers": [
+                {"betOfferType": {"id": 2}, "criterion": {"label": "1N2 - Temps rég."},
+                 "outcomes": [
+                     {"type": "OT_ONE", "odds": 2380, "status": "OPEN"},
+                     {"type": "OT_CROSS", "odds": 3500, "status": "OPEN"},
+                     {"type": "OT_TWO", "odds": 2250, "status": "OPEN"}]},
+                {"betOfferType": {"id": 6},
+                 "criterion": {"label": "Nombre de buts - Temps rég."},
+                 "outcomes": [
+                     {"type": "OT_OVER", "line": 5500, "odds": 2050, "status": "OPEN",
+                      "label": "Plus de 5,5"},
+                     {"type": "OT_UNDER", "line": 5500, "odds": 1480, "status": "OPEN",
+                      "label": "Moins de 5,5"}]},
+                {"betOfferType": {"id": 1},
+                 "criterion": {"label": "1 2 avec handicap - Temps rég."},
+                 "outcomes": [
+                     {"type": "OT_ONE", "line": -1500, "odds": 3250, "status": "OPEN"},
+                     {"type": "OT_TWO", "line": 1500, "odds": 1170, "status": "OPEN"}]},
+            ],
+        }]}
+        resp = mock.Mock(status_code=200)
+        resp.json.return_value = payload
+        books._pmu_cache.clear()
+        with mock.patch("requests.get", return_value=resp):
+            snap = books.read_pmu("hockey", force=True)
+        self.assertEqual(len(snap), 1)
+        e = snap[1028022282]
+        self.assertEqual(e["markets"]["main"], {"1": 2.38, "0": 3.50, "2": 2.25})
+        self.assertEqual(e["markets"]["ou"][5.5], {"over": 2.05, "under": 1.48})
+        self.assertEqual(e["markets"]["ah"][-1.5], {"home": 3.25, "away": 1.17})
+
+    def test_betclic_hockey_comp_discovery_and_page_parse(self):
+        self.assertEqual(books.BETCLIC_SECTIONS.get("hockey"),
+                         "hockey-sur-glace-sice-hockey")
+        comp_html = ('"competitionId":"544","competitionName":"Liiga",'
+                     '"sportCode":"ice_hockey" ... '
+                     '"competitionId":"1977","competitionName":"KHL",'
+                     '"sportCode":"ice_hockey"')
+        urls = books._betclic_comp_urls(comp_html, "hockey-sur-glace-sice-hockey")
+        self.assertIn("/hockey-sur-glace-sice-hockey/x-c544", urls)
+        self.assertIn("/hockey-sur-glace-sice-hockey/x-c1977", urls)
+        page = (
+            '{"matchId":"1318880988377088","contestants":[{"name":"K-Espoo"},'
+            '{"name":"Tappara Tampere"}],"matchDateUtc":"2026-12-28T17:30:00Z"}'
+            '<a href="/hockey-sur-glace-sice_hockey/finlande-liiga-c544/'
+            'k-espoo-tappara-tampere-m1318880988377088">'
+            '"mainSelections":['
+            '{"name":"K-Espoo","betslipName":"K-Espoo","odds":2.31},'
+            '{"name":"Nul","betslipName":"Nul","odds":3.77},'
+            '{"name":"Tappara Tampere","betslipName":"Tappara Tampere","odds":2.43}]}')
+        res = books._betclic_parse_page(page, "hockey-sur-glace-sice-hockey")
+        self.assertIn(1318880988377088, res)
+        e = res[1318880988377088]
+        self.assertEqual(e["markets"]["main"], {"1": 2.31, "0": 3.77, "2": 2.43})
+        self.assertIn("-m1318880988377088", e["url"])
+
+    def test_unibet_hockey_enabled_three_way_and_match_markets(self):
+        self.assertNotIn("hockey", books.UNIBET_UNSUPPORTED)
+        page = (
+            '<a href="/paris-hockey-sur-glace/finlande/liiga/3400772/'
+            'kiekko-espoo-vs-tappara">Demain à 17h30'
+            '<span class="psel-outcome__label">1</span>'
+            '<span class="psel-outcome__data">2,25</span>'
+            '<span class="psel-outcome__label">N</span>'
+            '<span class="psel-outcome__data">3,60</span>'
+            '<span class="psel-outcome__label">2</span>'
+            '<span class="psel-outcome__data">2,35</span></a>')
+        snap = books._unibet_parse_page(page, "paris-hockey-sur-glace", True)
+        self.assertIn(3400772, snap)
+        self.assertEqual(snap[3400772]["markets"]["main"],
+                         {"1": 2.25, "0": 3.60, "2": 2.35})
+        self.assertEqual(snap[3400772]["nhome"], "kiekko espoo")
+        self.assertEqual(snap[3400772]["naway"], "tappara")
+        import json
+        state = {"EventsDetail": {"events": [{
+            "parsedStart": "2026-12-28T17:30:00.000Z",
+            "groupedMarkets": [{"markets": [
+                {"description": "Plus / Moins Buts", "period": "Temps Réglementaire",
+                 "outcomes": [
+                     {"description": "Plus 5,5", "price": "2,05",
+                      "hidden": False, "suspended": False},
+                     {"description": "Moins 5,5", "price": "1,50",
+                      "hidden": False, "suspended": False}]},
+                {"description": "Face à Face Handicap Buts [-1,5]",
+                 "period": "Temps Réglementaire",
+                 "outcomes": [
+                     {"description": "Kiekko-Espoo [-1,5]", "price": "2,90",
+                      "hidden": False, "suspended": False},
+                     {"description": "Tappara [+1,5]", "price": "1,47",
+                      "hidden": False, "suspended": False}]},
+            ]}],
+        }]}}
+        html_doc = f'<script id="serverApp-state">{json.dumps(state)}</script>'
+        ou, ah, ts = books._unibet_parse_match_markets(html_doc)
+        self.assertEqual(ou, {5.5: {"over": 2.05, "under": 1.50}})
+        self.assertEqual(ah, {-1.5: {"home": 2.90, "away": 1.47}})
+        self.assertIsNotNone(ts)
+
+    def test_hockey_aliases_match_pinnacle_names(self):
+        self.assertEqual(scanner.norm("K-Espoo"), scanner.norm("Kiekko-Espoo"))
+        self.assertEqual(scanner.norm("HV71"), scanner.norm("HV 71"))
+        self.assertEqual(scanner.norm("Man moose"), scanner.norm("Manitoba Moose"))
+        self.assertEqual(scanner.norm("Fehervar AV19"),
+                         scanner.norm("SAPA Fehervar AV19"))
+        self.assertEqual(scanner.norm("Ferencvaros Budapest"),
+                         scanner.norm("FTC-Telecom"))
+        self.assertEqual(scanner.norm("EC Villacher SV"), scanner.norm("EC VSV"))
+        self.assertEqual(scanner.norm("Schwenninger Wild Wings"),
+                         scanner.norm("SERC Wild Wings"))
+        self.assertEqual(scanner.norm("Khabarovsk"), scanner.norm("Amur Khabarovsk"))
+        self.assertEqual(scanner.norm("EC Red Bull Salzburg"),
+                         scanner.norm("RB Salzburg"))
+        # alias foot existant non casse
+        self.assertEqual(scanner.norm("Salzburg"), scanner.norm("RB Salzburg"))
+        self.assertEqual(scanner.norm("Nice"), "nice")
+
+
+class TestHockeyEngineLabel(unittest.TestCase):
+    def test_main_label_hockey_reglementaire(self):
+        eng = engine.Engine.__new__(engine.Engine)
+        eng._cooldown = {}
+        pin = {"probs": {"1": 0.50, "0": 0.25, "2": 0.25},
+               "pin_odds": {"1": 2.0, "0": 4.0, "2": 4.0},
+               "pin_limit": 1000, "league": "Finland - SM Liiga",
+               "start": "2026-12-28T15:30:00Z", "url": "", "id": 1,
+               "ou": {}, "ah": {}}
+        e = {"home": "Kiekko-Espoo", "away": "Tappara",
+             "markets": {"main": {"1": 2.10, "0": 3.50, "2": 2.20}}, "url": ""}
+        cands = eng._find_candidates("hockey", "Winamax", e, pin, 2.0, 500.0, 50.0,
+                                     "mkey", max_ev=0.0)
+        self.assertEqual(len(cands), 1)
+        self.assertEqual(cands[0]["market_label"],
+                         "Vainqueur / Nul (temps réglementaire)")
+        cands_foot = eng._find_candidates("foot", "Winamax", e, pin, 2.0, 500.0, 50.0,
+                                          "mkey", max_ev=0.0)
+        self.assertEqual(cands_foot[0]["market_label"], "Vainqueur / Nul (1N2)")
+
+
+class TestHockeySettlement(unittest.TestCase):
+    def _ev(self, ls_h, ls_a, score_h=2, score_a=3):
+        return {
+            "home": "Columbus Blue Jackets", "away": "Edmonton Oilers",
+            "nhome": scanner.norm("Columbus Blue Jackets"),
+            "naway": scanner.norm("Edmonton Oilers"),
+            "score_home": score_h, "score_away": score_a,
+            "reg_home": None, "reg_away": None,
+            "completed": True, "cancelled": False, "extra_time": True,
+            "date": "2026-12-27T23:00:00Z",
+        }
+
+    def test_hockey_uses_regulation_score_from_periods(self):
+        resp = mock.Mock(status_code=200)
+        resp.json.return_value = {"events": [{
+            "date": "2026-12-27T23:00:00Z",
+            "status": {"type": {"name": "STATUS_FINAL", "completed": True}},
+            "competitions": [{"competitors": [
+                {"homeAway": "home", "score": "3",
+                 "team": {"displayName": "Columbus Blue Jackets"},
+                 "linescores": [{"value": 1.0}, {"value": 0.0}, {"value": 2.0},
+                                {"value": 0.0}]},
+                {"homeAway": "away", "score": "4",
+                 "team": {"displayName": "Edmonton Oilers"},
+                 "linescores": [{"value": 1.0}, {"value": 0.0}, {"value": 2.0},
+                                {"value": 1.0}]},
+            ]}],
+        }]}
+        settle._score_cache.clear()
+        settle._score_cache_ts.clear()
+        with mock.patch.object(settle.requests, "get", return_value=resp):
+            evs = settle._fetch_espn_scores("hockey", "20261227")
+        self.assertEqual(len(evs), 1)
+        self.assertEqual((evs[0]["score_home"], evs[0]["score_away"]), (3, 4))
+        self.assertEqual((evs[0]["reg_home"], evs[0]["reg_away"]), (3, 3))
+        with mock.patch.object(settle, "_fetch_espn_scores", return_value=evs):
+            res = settle.find_match_result("hockey", "Columbus Blue Jackets",
+                                           "Edmonton Oilers", "2026-12-27T23:00:00Z")
+        self.assertEqual(res, (3, 3, False))
+        self.assertEqual(scanner.settle_choice("0", (3, 3)), "won")
+        self.assertEqual(scanner.settle_choice("2", (3, 3)), "lost")
+        # pas de detail par tiers -> pari laisse ouvert (jamais de faux reglement)
+        ev_bad = [dict(evs[0], reg_home=None, reg_away=None)]
+        with mock.patch.object(settle, "_fetch_espn_scores", return_value=ev_bad):
+            self.assertIsNone(settle.find_match_result(
+                "hockey", "Columbus Blue Jackets", "Edmonton Oilers",
+                "2026-12-27T23:00:00Z"))
 
 
 if __name__ == "__main__":
