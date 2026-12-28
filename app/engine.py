@@ -140,7 +140,8 @@ class Engine:
 
     # ---------- pinnacle ----------
     def _refresh_pinnacle(self, slugs, tier1=False):
-        sport_ids = [(sid, scanner.SPORTS[s]["draw"]) for s in slugs
+        sport_ids = [(sid, scanner.SPORTS[s]["draw"],
+                      scanner.SPORTS[s].get("period", 0)) for s in slugs
                      for sid in scanner.pin_ids(s)]
         try:
             games = scanner.load_pinnacle(sport_ids)
@@ -765,6 +766,8 @@ class Engine:
             book_main = {}
         market_label = ("Vainqueur / Nul (1N2)" if "0" in book_main
                         else "Vainqueur (moneyline)")
+        if "0" in book_main:
+            market_label = scanner.SPORTS[slug].get("main_label", market_label)
         for choice, odd in book_main.items():
             if odd > max_odds:
                 continue

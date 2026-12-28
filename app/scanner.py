@@ -277,7 +277,7 @@ def pin_matchups(sid):
     return _pin_fetch_fresh("matchups", sid)
 
 
-def pin_match_markets(mid, attempts=3, want=None, draw=False):
+def pin_match_markets(mid, attempts=3, want=None, draw=False, period=0):
     """Marches d'UN SEUL match, lecture fraiche, avec l'age des donnees.
     Retourne (marches, age_s). Pool de 72 URL equivalentes (9 chemins x 8
     queries) : les jamais lues sont servies par l'origine (MISS), donc
@@ -346,7 +346,7 @@ def pin_match_markets(mid, attempts=3, want=None, draw=False):
                     return
                 print(f"  [warn] pinnacle match {mid}: cle en echec ({type(e).__name__})")
                 continue
-            if want and _extract_quote(d, want, draw) is None:
+            if want and _extract_quote(d, want, draw, period=period) is None:
                 if fallback is None or a < fallback[0]:
                     fallback = (a, d)
                 continue
@@ -441,7 +441,11 @@ SPORTS = {
     "foot":     {"pin_id": 29, "draw": True,  "markets": ("1n2",), "ou": True,  "ah": True},
     "tennis":   {"pin_id": 33, "draw": False, "markets": ("12",),  "ou": False, "ah": False},
     "basket":   {"pin_id": 4,  "draw": False, "markets": ("12",),  "ou": False, "ah": True},
-    "hockey":   {"pin_id": 19, "draw": False, "markets": ("12",),  "ou": True,  "ah": True},
+    # hockey : books FR cotent le 1N2 temps reglementaire (3 issues). Pinnacle
+    # publie ce marche en period 6 ; period 0 est la ML OT incluse (2 issues),
+    # incompatible (comparer les deux fabrique de faux EV a 20-30%).
+    "hockey":   {"pin_id": 19, "draw": True,  "markets": ("1n2",), "ou": True,  "ah": True,
+                 "period": 6, "main_label": "Vainqueur / Nul (temps réglementaire)"},
     "foot-us":  {"pin_id": 15, "draw": False, "markets": ("12",),  "ou": True,  "ah": True},
     "volley":   {"pin_id": 34, "draw": False, "markets": ("12",),  "ou": False, "ah": False},
     # handball / rugby : moneyline Pinnacle = 2 issues (Draw No Bet, nul
@@ -815,9 +819,12 @@ def pinnacle_event_url(g, mid):
 
 
 def load_pinnacle(sport_ids):
-    """2 requêtes par sport : matchups + markets. De-vig Shin du moneyline period 0."""
+    """2 requêtes par sport : matchups + markets. De-vig Shin du moneyline de la
+    periode du sport (0 = match complet ; 6 = temps reglementaire hockey)."""
     out = []
-    for sid, draw in sport_ids:
+    for ent in sport_ids:
+        sid, draw = ent[0], ent[1]
+        period = ent[2] if len(ent) > 2 else 0
         try:
             matchups = pin_matchups(sid)
             markets = pin_markets(sid)
@@ -827,12 +834,13 @@ def load_pinnacle(sport_ids):
         games = {m["id"]: m for m in matchups
                  if m.get("type") == "matchup" and not m.get("parent") and m.get("participants")}
         ml = {m["matchupId"]: m for m in markets
-              if m.get("type") == "moneyline" and m.get("period") == 0 and m.get("matchupId") in games}
+              if m.get("type") == "moneyline" and m.get("period") == period
+              and m.get("matchupId") in games}
         # Totals (over/under) : demi-lignes uniquement (pas de push)
         totals = {}
         main_total = {}
         for m in markets:
-            if m.get("type") != "total" or m.get("period") != 0 or m.get("matchupId") not in games:
+            if m.get("type") != "total" or m.get("period") != period or m.get("matchupId") not in games:
                 continue
             prices = m.get("prices") or []
             try:
@@ -860,7 +868,7 @@ def load_pinnacle(sport_ids):
         spreads = {}
         main_spread = {}
         for m in markets:
-            if m.get("type") != "spread" or m.get("period") != 0 or m.get("matchupId") not in games:
+            if m.get("type") != "spread" or m.get("period") != period or m.get("matchupId") not in games:
                 continue
             prices = m.get("prices") or []
             hp = next((p for p in prices if p.get("designation") == "home"), None)
@@ -1034,11 +1042,12 @@ def _max_risk_stake(market):
     return None
 
 
-def _extract_quote(markets, choice, draw):
+def _extract_quote(markets, choice, draw, period=0):
     """Cote BRUTE + proba de-viguee (Shin) d'une selection, a partir d'UNE
     SEULE photo de marches (l'endpoint par match). On ne melange jamais deux
     sources : la cote affichee et la proba viennent du meme payload, donc de
-    la meme date.
+    la meme date. period : periode Pinnacle du marche (0 = match complet,
+    6 = temps reglementaire hockey).
     choice : '1'/'0'/'2', 'ou<pts><over|under>' ou 'ah<pts><home|away>'.
     Retourne {"odd": cote brute, "p": proba juste, "line": ligne} ou None
     (selection absente de cette photo : marche retire/suspendu)."""
@@ -1064,7 +1073,7 @@ def _extract_quote(markets, choice, draw):
         # ligne principale d'abord (isAlternate ecarte), puis fallback
         for want_main in (True, False):
             for m in markets:
-                if m.get("type") != "moneyline" or m.get("period") != 0:
+                if m.get("type") != "moneyline" or m.get("period") != period:
                     continue
                 if want_main and m.get("isAlternate"):
                     continue
@@ -1084,7 +1093,7 @@ def _extract_quote(markets, choice, draw):
         pts, side = float(m.group(1)), m.group(2)
         for want_main in (True, False):
             for mk in markets:
-                if mk.get("type") != "total" or mk.get("period") != 0:
+                if mk.get("type") != "total" or mk.get("period") != period:
                     continue
                 if want_main and mk.get("isAlternate"):
                     continue
@@ -1109,7 +1118,7 @@ def _extract_quote(markets, choice, draw):
         pts, side = float(m.group(1)), m.group(2)   # pts = handicap domicile
         for want_main in (True, False):
             for mk in markets:
-                if mk.get("type") != "spread" or mk.get("period") != 0:
+                if mk.get("type") != "spread" or mk.get("period") != period:
                     continue
                 if want_main and mk.get("isAlternate"):
                     continue
@@ -1143,18 +1152,19 @@ def get_pin_quote(sport_slug, team_dom, team_ext, start_ts, choice, pin_id=None)
     plus (marche retire / match commence) ou si le match est introuvable.
     Les erreurs reseau sont propagees : l'appelant distingue ainsi "selection
     disparue" (annuler) de "lecture impossible" (garder l'ancienne cote)."""
+    cfg = SPORTS[sport_slug]
+    draw = cfg["draw"]
+    period = cfg.get("period", 0)
     if pin_id:
-        draw = SPORTS[sport_slug]["draw"]
         # want : la photo doit CONTENIR la selection (les payloads partiels
         # /markets/straight n'ont pas les lignes alternatives -> faux "disparu")
-        markets, age = pin_match_markets(pin_id, want=choice, draw=draw)
-        q = _extract_quote(markets, choice, draw)
+        markets, age = pin_match_markets(pin_id, want=choice, draw=draw, period=period)
+        q = _extract_quote(markets, choice, draw, period=period)
         if not q:
             return None
         q.update({"url": "", "age": age, "mid": pin_id})
         return q
-    games = load_pinnacle([(sid, SPORTS[sport_slug]["draw"])
-                           for sid in pin_ids(sport_slug)])
+    games = load_pinnacle([(sid, draw, period) for sid in pin_ids(sport_slug)])
     pin, _score = match_pinnacle(games, SPORTS[sport_slug]["pin_id"],
                                  team_dom, team_ext, start_ts)
     if not pin:
@@ -1187,7 +1197,9 @@ def get_closing_odds(sport_slug, team_dom, team_ext, start_ts, choice, pin_id=No
     Source unique : l'endpoint PAR MATCH (la meme photo sert a la cote brute et
     a la proba). pin_id permet d'eviter tout re-matching par nom.
     choice : '1'/'0'/'2', 'ou<pts><over|under>' ou 'ah<pts><home|away>'."""
-    draw = SPORTS[sport_slug]["draw"]
+    cfg = SPORTS[sport_slug]
+    draw = cfg["draw"]
+    period = cfg.get("period", 0)
     mid = pin_id
     markets = None
     if not mid:
@@ -1216,13 +1228,13 @@ def get_closing_odds(sport_slug, team_dom, team_ext, start_ts, choice, pin_id=No
         mid = best["id"]
 
     try:
-        markets, _age = pin_match_markets(mid, want=choice, draw=draw)
+        markets, _age = pin_match_markets(mid, want=choice, draw=draw, period=period)
     except Exception:
         markets = None
     # pin_match_markets() renvoie une liste vide en cas d'echec : on doit alors
     # tenter le repli ligue ci-dessous au lieu de considerer la lecture reussie.
     if markets:
-        q = _extract_quote(markets, choice, draw)
+        q = _extract_quote(markets, choice, draw, period=period)
         return (1 / q["p"]) if q and q.get("p") else None
 
     # dernier recours : scan de ligue (si l'endpoint par match est indisponible)
@@ -1232,7 +1244,8 @@ def get_closing_odds(sport_slug, team_dom, team_ext, start_ts, choice, pin_id=No
             league += pin_markets(sid)
     except Exception:
         return None
-    q = _extract_quote([m for m in league if m.get("matchupId") == mid], choice, draw)
+    q = _extract_quote([m for m in league if m.get("matchupId") == mid],
+                       choice, draw, period=period)
     return (1 / q["p"]) if q and q.get("p") else None
 
 
