@@ -62,6 +62,12 @@ class TestOddsApiProbe(unittest.TestCase):
         self.assertEqual(s["books"]["pinnacle"]["age_median_s"], 5.0)
         self.assertEqual(s["books"]["unibet_fr"]["markets"], {"h2h": 1, "spreads": 1})
 
+    def test_int_header(self):
+        self.assertEqual(probe._int_header({"x-requests-remaining": "493"}, "x-requests-remaining"), 493)
+        self.assertEqual(probe._int_header({"x-requests-remaining": "12.0"}, "x-requests-remaining"), 12)
+        self.assertIsNone(probe._int_header({}, "x-requests-remaining"))
+        self.assertIsNone(probe._int_header({"x-requests-remaining": "n/a"}, "x-requests-remaining"))
+
     def test_filter_active_sports(self):
         sports = [
             {"key": "soccer_a", "group": "Soccer", "active": True, "has_outrights": False},

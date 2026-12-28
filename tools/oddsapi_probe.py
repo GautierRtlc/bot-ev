@@ -229,6 +229,13 @@ def resolve_key(args):
     return (key or "").strip()
 
 
+def _int_header(headers, name):
+    try:
+        return int(float(headers.get(name)))
+    except (TypeError, ValueError):
+        return None
+
+
 def _fmt_age(v):
     if v is None:
         return "n/a"
@@ -303,8 +310,8 @@ def main(argv=None):
         sports, headers = fetch_sports(key)
         print_sports(sports)
         if not args.sport:
-            print(f"\nQuota cle : utilise={headers.get('x-requests-used', '?')} "
-                  f"restant={headers.get('x-requests-remaining', '?')}")
+            print(f"\nQuota cle : utilise={_int_header(headers, 'x-requests-used')} "
+                  f"restant={_int_header(headers, 'x-requests-remaining')}")
             print("Relance avec --sport <sport_key> pour un appel odds.")
             return 0
 
@@ -335,8 +342,12 @@ def main(argv=None):
                 continue
             spent += cost
             total_polls += 1
-            remaining = headers.get("x-requests-remaining", remaining)
-            used = headers.get("x-requests-used", used)
+            r_new = _int_header(headers, "x-requests-remaining")
+            u_new = _int_header(headers, "x-requests-used")
+            if r_new is not None:
+                remaining = r_new
+            if u_new is not None:
+                used = u_new
             summary = parse_odds_payload(sport, payload)
             print_summary(sport, summary, cost, total_polls, remaining, used)
             if args.save_dir:
