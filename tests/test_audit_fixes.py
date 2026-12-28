@@ -52,6 +52,35 @@ class TestAuditFixes(unittest.TestCase):
         }
         self.assertEqual(eng.find_freebets(target_book="Mystake", stake=20), [])
 
+    def test_freebet_dedup_per_match_and_cycle_cache(self):
+        eng = engine.Engine(on_value=lambda _x: None, get_settings=lambda: {})
+        ts = time.time() + 3600
+
+        def entry(ou):
+            return {"home": "A", "away": "B", "nhome": "a", "naway": "b",
+                    "start_ts": ts, "url": "", "markets": {"ou": ou}}
+
+        eng._last_snaps = {"basket": {
+            "Winamax": {"k": entry({160.5: {"over": 2.5, "under": 1.7},
+                                    161.5: {"over": 2.3, "under": 1.8}})},
+            "PMU": {"k": entry({160.5: {"over": 1.8, "under": 2.2},
+                                161.5: {"over": 1.9, "under": 1.9}})},
+        }}
+        fbs = eng.find_freebets(target_book="Winamax", stake=20.0, min_rate=55.0)
+        # Deux lignes O/U adjacentes du meme match -> une seule (la meilleure).
+        self.assertEqual(len(fbs), 1)
+        self.assertAlmostEqual(fbs[0]["rate"], (2.5 - 1) * (1 - 1 / 2.2) * 100, places=2)
+        self.assertEqual(fbs[0]["hd_book"], "PMU")
+        self.assertIn(("Winamax", 20.0, 55.0, 5), eng._fb_cache["data"])
+        # Modification du snapshot sans nouveau cycle : le cache reste utilise.
+        for line in eng._last_snaps["basket"]["PMU"]["k"]["markets"]["ou"].values():
+            line["under"] = 1.5
+        cached = eng.find_freebets(target_book="Winamax", stake=20.0, min_rate=55.0)
+        self.assertAlmostEqual(cached[0]["rate"], fbs[0]["rate"], places=6)
+        # Nouveau cycle moteur : le cache est invalide et le resultat recalcule.
+        eng._snaps_gen += 1
+        self.assertEqual(eng.find_freebets(target_book="Winamax", stake=20.0, min_rate=55.0), [])
+
     def test_alert_counts_excludes_shadow(self):
         db.log_alert({"match": "A vs B", "sport": "foot", "choice": "1",
                       "book": "Winamax", "odd": 2.0, "ev": 4.0}, shadow=0)

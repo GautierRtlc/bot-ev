@@ -135,6 +135,8 @@ class Engine:
         self._budget = float("inf")   # budget d'exposition restant (24 h glissantes)
         self._last_snaps = {}         # slug -> {book: snap} du dernier cycle (pour /freebet)
         self._last_snaps_ts = {}      # slug -> ts de mise a jour de _last_snaps
+        self._snaps_gen = 0           # incremente a chaque sport mis a jour (invalide le cache freebet)
+        self._fb_cache = {"gen": -1, "data": {}}
 
     # ---------- pinnacle ----------
     def _refresh_pinnacle(self, slugs, tier1=False):
@@ -483,6 +485,7 @@ class Engine:
             # et pour la cote book a la cloture (relecture sans reseau)
             self._last_snaps[slug] = snaps
             self._last_snaps_ts[slug] = time.time()
+            self._snaps_gen = getattr(self, "_snaps_gen", 0) + 1
 
         # Traitement par sport des que ses lectures sont toutes terminees :
         # une alerte n'attend plus les books/sports les plus lents du cycle.
@@ -1068,22 +1071,42 @@ class Engine:
     def find_freebets(self, target_book=None, stake=10.0, min_rate=55.0, limit=5):
         """Convertisseur Freebet SNR (2 issues : ML 2-voies, O/U, AH) sur le dernier snapshot.
         Taux (%) = (O_fb - 1) * (1 - 1 / O_hedge) * 100. Retourne les meilleures opportunites.
-        Freebet ET couverture restent sur les books ANJ : Mystake jamais utilise."""
+        Freebet ET couverture restent sur les books ANJ : Mystake jamais utilise.
+        Une seule opportunite par match (la meilleure) ; resultat mis en cache par cycle."""
         now = time.time()
-        horizon = now + 72 * 3600
         if target_book:
             if target_book not in ANJ_BOOKS:
                 return []
-            fb_books = {target_book}
+            fb_books = (target_book,)
         else:
-            fb_books = set(ANJ_BOOKS)
-        out = []
+            fb_books = ANJ_BOOKS
+        try:
+            stake_f = float(stake)
+            limit_i = int(limit)
+            min_rate_f = float(min_rate)
+        except (TypeError, ValueError):
+            return []
+        if stake_f <= 0 or limit_i <= 0:
+            return []
+        # Cache : les snapshots ne changent qu'a chaque cycle moteur (_snaps_gen).
+        gen = getattr(self, "_snaps_gen", 0)
+        cache = getattr(self, "_fb_cache", None)
+        if not isinstance(cache, dict) or cache.get("gen") != gen:
+            cache = self._fb_cache = {"gen": gen, "data": {}}
+        ck = (target_book, round(stake_f, 4), min_rate_f, limit_i)
+        cached = cache["data"].get(ck)
+        if cached is not None:
+            return [dict(x) for x in cached]
+        horizon = now + 72 * 3600
+        anj = ANJ_BOOKS
+        best_by_match = {}
         for slug, snaps in (self._last_snaps or {}).items():
             if len(snaps) < 2:
                 continue
             margin = 2700 if slug == "tennis" else MATCH_START_MARGIN
-            for _gk, by_book in self._group_matches(snaps, now, margin, horizon).items():
-                if len(by_book) < 2:
+            for gk, by_book in self._group_matches(snaps, now, margin, horizon).items():
+                # couverture : au moins deux books ANJ sur le match
+                if sum(1 for b in by_book if b in anj) < 2:
                     continue
                 ref = next(iter(by_book.values()))
                 for _suf, _fam, mlabel, keys, choices in self._iter_match_markets(slug, by_book):
@@ -1091,30 +1114,44 @@ class Engine:
                         continue
                     k1, k2 = keys
                     for fb_k, hd_k in ((k1, k2), (k2, k1)):
+                        # top 2 cotes de couverture ANJ de l'autre camp : la 1re
+                        # hors book du freebet, sinon la 2e (pas de liste par candidat)
+                        hd_top = sorted(
+                            (x for x in choices[hd_k] if x[1] in anj),
+                            key=lambda x: -x[0])[:2]
+                        if not hd_top:
+                            continue
                         for odd_fb, bk_fb, e_fb, sel_fb in choices[fb_k]:
                             if bk_fb not in fb_books or odd_fb < 2.0:
                                 continue
-                            others = [x for x in choices[hd_k] if x[1] in ANJ_BOOKS and x[1] != bk_fb]
-                            if not others:
+                            hd = next((x for x in hd_top if x[1] != bk_fb), None)
+                            if hd is None:
                                 continue
-                            odd_hd, bk_hd, e_hd, sel_hd = max(others, key=lambda x: x[0])
+                            odd_hd, bk_hd, e_hd, sel_hd = hd
                             rate = (odd_fb - 1.0) * (1.0 - 1.0 / odd_hd) * 100.0
-                            if not (min_rate <= rate <= 98.0):
+                            if not (min_rate_f <= rate <= 98.0):
                                 continue
-                            out.append({
+                            mkey = (slug, gk)
+                            prev = best_by_match.get(mkey)
+                            if prev is not None and prev["rate"] >= rate:
+                                continue
+                            best_by_match[mkey] = {
                                 "sport": slug,
                                 "match": f"{ref['home']} vs {ref['away']}",
                                 "market": mlabel,
                                 "rate": rate,
-                                "profit": round(stake * rate / 100.0, 2),
-                                "hedge_stake": round(stake * (odd_fb - 1.0) / odd_hd, 2),
+                                "profit": round(stake_f * rate / 100.0, 2),
+                                "hedge_stake": round(stake_f * (odd_fb - 1.0) / odd_hd, 2),
                                 "fb_book": bk_fb, "fb_odd": odd_fb, "fb_sel": sel_fb,
                                 "fb_url": e_fb.get("url", ""),
                                 "hd_book": bk_hd, "hd_odd": odd_hd, "hd_sel": sel_hd,
                                 "hd_url": e_hd.get("url", ""),
-                            })
-        out.sort(key=lambda x: -x["rate"])
-        return out[:limit]
+                            }
+        out = sorted(best_by_match.values(), key=lambda x: -x["rate"])[:limit_i]
+        if len(cache["data"]) > 128:
+            cache["data"].clear()
+        cache["data"][ck] = [dict(x) for x in out]
+        return out
 
     # ---------- boucle ----------
     def run_forever(self, interval_getter):

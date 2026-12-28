@@ -302,10 +302,11 @@ BTN_SETTLE = "🏁 Régler les scores"
 BTN_STATS = "📊 Stats"
 BTN_SETTINGS = "⚙️ Paramètres"
 BTN_ROI = "📐 Signal du bot"
+BTN_FREEBET = "🎟 Freebet"
 MAIN_KEYBOARD = ReplyKeyboardMarkup(
     [[KeyboardButton(BTN_PENDING), KeyboardButton(BTN_SETTLE)],
      [KeyboardButton(BTN_STATS), KeyboardButton(BTN_SETTINGS)],
-     [KeyboardButton(BTN_ROI)]],
+     [KeyboardButton(BTN_ROI), KeyboardButton(BTN_FREEBET)]],
     resize_keyboard=True, is_persistent=True)
 
 
@@ -870,6 +871,10 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     parts = q.data.split("|")
     action = parts[0]
 
+    if action == "fb":
+        await _freebet_callback(q, parts)
+        return
+
     if action == "chk":
         key = parts[1]
         r = PENDING_ALERTS.get(key)
@@ -1044,7 +1049,7 @@ async def cmd_help(update: Update, context):
         "<b>Gestion :</b>\n"
         "/set <clé> <valeur> — Modifier un réglage (ex: /set min_ev 2.5)\n"
         "/bet <cote> <mise> <desc> — Enregistrer un pari pris hors alerte\n"
-        "/freebet [book] [montant] — Convertir un freebet en cash garanti\n"
+        "/freebet [book] [montant] — Convertisseur freebet (menu par boutons si sans argument)\n"
         "/pause — Suspendre les alertes\n"
         "/resume — Réactiver les alertes\n"
         "/restart — Redémarrer le bot proprement\n"
@@ -1280,6 +1285,8 @@ async def on_text_button(update: Update, context):
         await cmd_roi(update, context)
     elif txt == BTN_SETTINGS:
         await cmd_settings(update, context)
+    elif txt == BTN_FREEBET:
+        await cmd_freebet(update, context)
 
 
 async def cmd_pending(update: Update, context):
@@ -1606,49 +1613,170 @@ async def cmd_bet(update: Update, context):
         f"(reglement via /pending)", parse_mode="HTML")
 
 
+FB_STAKES = (10, 20, 50, 100)
+
+
+def _fb_menu_text():
+    return ("🎟 <b>Convertisseur Freebet (SNR)</b>\n\n"
+            "1️⃣ Choisis le book du freebet :\n"
+            "<i>Freebet et couverture limités aux books ANJ (jamais Mystake).</i>")
+
+
+def _fb_amount_text(book):
+    who = esc(book) if book else "tous books ANJ"
+    return ("🎟 <b>Convertisseur Freebet (SNR)</b> — <b>" + who + "</b>\n\n"
+            "2️⃣ Choisis le montant du freebet :\n"
+            "<i>Autre montant : <code>/freebet [book] [montant]</code></i>")
+
+
+def _fb_keyboard_books():
+    rows = [[InlineKeyboardButton("Tous books ANJ", callback_data="fb|book|all")]]
+    books = list(engine.ANJ_BOOKS)
+    for i in range(0, len(books), 2):
+        rows.append([InlineKeyboardButton(b, callback_data=f"fb|book|{b}")
+                     for b in books[i:i + 2]])
+    return InlineKeyboardMarkup(rows)
+
+
+def _fb_keyboard_amounts(book):
+    b = book or "all"
+    rows, row = [], []
+    for amt in FB_STAKES:
+        row.append(InlineKeyboardButton(f"{amt} €", callback_data=f"fb|run|{b}|{amt}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([InlineKeyboardButton("⬅️ Books", callback_data="fb|menu")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _fb_keyboard_results(book, stake, opps):
+    b = book or "all"
+    rows = []
+    for i, o in enumerate(opps, 1):
+        row = []
+        if str(o.get("fb_url", "")).startswith("http"):
+            row.append(InlineKeyboardButton(
+                f"🎟 {i}. {o['fb_book']} {o['fb_odd']:.2f}", url=o["fb_url"]))
+        if str(o.get("hd_url", "")).startswith("http"):
+            row.append(InlineKeyboardButton(
+                f"🛡 {i}. {o['hd_book']} {o['hd_odd']:.2f}", url=o["hd_url"]))
+        if row:
+            rows.append(row)
+    rows.append([
+        InlineKeyboardButton("🔄 Actualiser", callback_data=f"fb|run|{b}|{stake:g}"),
+        InlineKeyboardButton("💶 Montant", callback_data=f"fb|amt|{b}"),
+    ])
+    rows.append([InlineKeyboardButton("📚 Changer de book", callback_data="fb|menu")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _fb_results_text(book, stake, opps):
+    head = f"🎟 <b>Top conversions Freebet {stake:g} €</b>"
+    head += f" ({esc(book)})" if book else " (tous books ANJ)"
+    if not opps:
+        return (head + "\n\nAucune conversion freebet ≥ 55% trouvée sur le dernier cycle.\n"
+                "<i>(Laisse tourner un cycle ou vérifie l'enrichissement O/U + AH.)</i>")
+    lines = [head, ""]
+    for i, o in enumerate(opps, 1):
+        lines.append(
+            f"{i}️⃣ <b>{o['rate']:.1f}%</b> → <b>+{o['profit']:.2f} € net</b> ({esc(o['sport'])})\n"
+            f"   🆚 {esc(o['match'])} · <i>{esc(o['market'])}</i>\n"
+            f"   🎟 FB {stake:g}€ : <b>{esc(o['fb_sel'])}</b> @ <b>{o['fb_odd']:.2f}</b> chez <b>{esc(o['fb_book'])}</b>\n"
+            f"   🛡 Couv. <b>{o['hedge_stake']:.2f} €</b> : <b>{esc(o['hd_sel'])}</b> @ <b>{o['hd_odd']:.2f}</b> chez <b>{esc(o['hd_book'])}</b>")
+    try:
+        ts = [v for v in (getattr(ENGINE, "_last_snaps_ts", {}) or {}).values() if v]
+        if ts:
+            age = max(0, int(time.time() - min(ts)))
+            lines.append(f"\n<i>Données moteur : il y a {age} s</i>")
+    except Exception:
+        pass
+    return "\n\n".join(lines)
+
+
+def _fb_resolve_book(raw):
+    if raw in (None, "", "all"):
+        return None, True
+    for b in engine.ANJ_BOOKS:
+        if b.lower() == str(raw).lower():
+            return b, True
+    return None, False
+
+
+async def _fb_edit(q, text, kb):
+    try:
+        await q.edit_message_text(text, parse_mode="HTML",
+                                  disable_web_page_preview=True, reply_markup=kb)
+    except Exception as e:
+        if "not modified" not in str(e).lower():
+            log.exception("freebet menu")
+
+
+async def _freebet_callback(q, parts):
+    if ENGINE is None:
+        await _fb_edit(q, "Moteur pas encore demarre.", None)
+        return
+    sub = parts[1] if len(parts) > 1 else "menu"
+    raw_book = parts[2] if len(parts) > 2 else "all"
+    book, ok = _fb_resolve_book(raw_book)
+    if not ok:
+        await _fb_edit(q, _fb_menu_text(), _fb_keyboard_books())
+        return
+    if sub == "menu":
+        await _fb_edit(q, _fb_menu_text(), _fb_keyboard_books())
+    elif sub in ("book", "amt"):
+        await _fb_edit(q, _fb_amount_text(book), _fb_keyboard_amounts(book))
+    elif sub == "run":
+        try:
+            stake = float(parts[3]) if len(parts) > 3 else 10.0
+        except (TypeError, ValueError):
+            stake = 0.0
+        if not (0 < stake <= 100000):
+            await _fb_edit(q, _fb_amount_text(book), _fb_keyboard_amounts(book))
+            return
+        opps = await asyncio.to_thread(ENGINE.find_freebets, target_book=book, stake=stake)
+        await _fb_edit(q, _fb_results_text(book, stake, opps),
+                       _fb_keyboard_results(book, stake, opps))
+
+
 async def cmd_freebet(update: Update, context):
-    """Convertisseur Freebet SNR : /freebet [book] [montant] (ex: /freebet Winamax 20)."""
+    """Convertisseur Freebet SNR : menu boutons sans argument, ou /freebet [book] [montant]."""
     if ENGINE is None:
         await update.message.reply_text("Moteur pas encore demarre.")
         return
+    args = list(getattr(context, "args", None) or [])
+    if not args:
+        await update.message.reply_text(_fb_menu_text(), parse_mode="HTML",
+                                        disable_web_page_preview=True,
+                                        reply_markup=_fb_keyboard_books())
+        return
     book, stake = None, 10.0
-    for arg in (context.args or []):
+    for arg in args:
         try:
-            stake = float(arg.replace(",", "."))
+            stake = float(str(arg).replace(",", "."))
             continue
         except ValueError:
             pass
-        match_b = next((b for b in engine.ANJ_BOOKS if b.lower() == arg.lower()), None)
+        match_b = next((b for b in engine.ANJ_BOOKS if b.lower() == str(arg).lower()), None)
         if match_b:
             book = match_b
         else:
-            anj_list = "|".join(sorted(engine.ANJ_BOOKS))
+            anj_list = "|".join(engine.ANJ_BOOKS)
             await update.message.reply_text(
                 f"Book ANJ inconnu ou non autorisé pour les freebets : {esc(arg)}\n"
                 f"Usage : <code>/freebet [{anj_list}] [montant]</code>",
                 parse_mode="HTML")
             return
-    if stake <= 0:
+    if not (0 < stake <= 100000):
         await update.message.reply_text("Montant invalide (> 0 attendu).")
         return
     opps = await asyncio.to_thread(ENGINE.find_freebets, target_book=book, stake=stake)
-    if not opps:
-        await update.message.reply_text(
-            "Aucune conversion freebet >= 55% trouvée sur le dernier cycle.\n"
-            "<i>(Laisse tourner un cycle ou vérifie après enrichissement O/U + AH.)</i>",
-            parse_mode="HTML")
-        return
-    lines = [f"🎟 <b>Top conversions Freebet {stake:.0f} €</b>"
-             + (f" ({esc(book)})" if book else " (tous books ANJ)") + "\n"]
-    for i, o in enumerate(opps, 1):
-        lines.append(
-            f"{i}️⃣ <b>{o['rate']:.1f}%</b> → <b>+{o['profit']:.2f} € net</b> ({esc(o['sport'])})\n"
-            f"   🆚 {esc(o['match'])} · <i>{esc(o['market'])}</i>\n"
-            f"   🎟 FB {stake:.0f}€ : <b>{esc(o['fb_sel'])}</b> @ <b>{o['fb_odd']:.2f}</b> chez <b>{esc(o['fb_book'])}</b>\n"
-            f"   🛡 Couv. <b>{o['hedge_stake']:.2f} €</b> : <b>{esc(o['hd_sel'])}</b> @ <b>{o['hd_odd']:.2f}</b> chez <b>{esc(o['hd_book'])}</b>"
-        )
-    await update.message.reply_text("\n\n".join(lines), parse_mode="HTML",
-                                    disable_web_page_preview=True)
+    await update.message.reply_text(
+        _fb_results_text(book, stake, opps), parse_mode="HTML",
+        disable_web_page_preview=True,
+        reply_markup=_fb_keyboard_results(book, stake, opps))
 
 
 async def cmd_pause(update: Update, context):
