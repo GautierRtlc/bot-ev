@@ -84,7 +84,7 @@ class TestAuditFixes(unittest.TestCase):
 
     def test_policy_decide_sets_shadow_reason_for_clv_neg(self):
         table = {
-            "seg": {("Winamax", "foot", "ml"): {"n": 50, "mean": -2.0, "post": -1.5, "post_se": 0.3}},
+            "seg": {("Winamax", "foot", "ml", 0): {"n": 50, "mean": -2.0, "post": -1.5, "post_se": 0.3}},
             "book": {"Winamax": {"n": 120, "mean": -1.0}},
             "book_sport": {("Winamax", "foot"): {"n": 120, "mean": -1.0}},
             "seg_steam": {}, "book_sport_steam": {},
@@ -107,7 +107,7 @@ class TestAuditFixes(unittest.TestCase):
 
     def test_policy_lcb_and_probe_min_stake(self):
         table = {
-            "seg": {("Winamax", "foot", "ml"): {"n": 40, "mean": 1.0, "post": 0.8, "post_se": 0.9}},
+            "seg": {("Winamax", "foot", "ml", 0): {"n": 40, "mean": 1.0, "post": 0.8, "post_se": 0.9}},
             "book": {"Winamax": {"n": 120, "mean": 0.5}},
             "book_sport": {("Winamax", "foot"): {"n": 120, "mean": 0.5}},
             "seg_steam": {}, "book_sport_steam": {},
@@ -119,6 +119,19 @@ class TestAuditFixes(unittest.TestCase):
         dec, info = policy.decide(table, r, st)
         self.assertEqual(dec, "shadow")
         self.assertEqual(info.get("reason"), "clv_neg")
+        # Petit edge mais LCB positif : live (le seuil et la borne basse sont deux
+        # conditions distinctes ; exiger post - k*SE >= seuil masquait tout).
+        table["seg"][("Winamax", "foot", "ml", 0)].update({"post": 0.31, "post_se": 0.42})
+        st["policy_lcb_k"] = 0.5
+        dec, info = policy.decide(table, r, st)
+        self.assertEqual(dec, "live")
+        # Sous le seuil ou avec une borne basse negative : shadow.
+        table["seg"][("Winamax", "foot", "ml", 0)].update({"post": 0.25, "post_se": 0.10})
+        dec, _ = policy.decide(table, r, st)
+        self.assertEqual(dec, "shadow")
+        table["seg"][("Winamax", "foot", "ml", 0)].update({"post": 0.31, "post_se": 0.80})
+        dec, _ = policy.decide(table, r, st)
+        self.assertEqual(dec, "shadow")
 
         # probe_min_stake differentiates probes from live 1 EUR floor and never exceeds min_stake
         st_probe = policy.stake_for("probe", {"post": None}, 0.5, 2.0, 300, 3.0,

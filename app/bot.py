@@ -1463,7 +1463,7 @@ async def cmd_settings(update: Update, context):
         f"⚖️ <b>Veto Smarkets</b> : {float(s.get('smarkets_veto_ev', -2.0)):+.1f}%\n"
         f"   <code>/set smarkets_veto_ev -2.0</code>  <i>(coupe si Smarkets liquide donne EV &lt; seuil ; -100 = off)</i>\n\n"
         f"📐 <b>LCB Policy (k)</b> : {float(s.get('policy_lcb_k', 0.5)):.2f}\n"
-        f"   <code>/set policy_lcb_k 0.5</code>  <i>(exige post - k*SE ≥ seuil ; 0 = off)</i>\n\n"
+        f"   <code>/set policy_lcb_k 0.5</code>  <i>(exige post ≥ seuil et post - k*SE &gt; 0 ; 0 = off)</i>\n\n"
         f"🧪 <b>Plancher probe</b> : {float(s.get('probe_min_stake', 0.5)):.2f} €\n"
         f"   <code>/set probe_min_stake 0.5</code>  <i>(mise min des probes, ≤ 1.0 €)</i>\n\n"
         f"🌙 <b>Mode nuit (quiet)</b> : {quiet_txt}\n"

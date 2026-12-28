@@ -24,7 +24,7 @@ import time
 DEFAULTS = {
     "policy_mode": "explore",   # off | strict | explore
     "policy_thr": 0.3,          # CLV attendu minimal (%) pour passer en live
-    "policy_lcb_k": 0.5,        # borne basse: post - k * post_se >= policy_thr (0 = desactive)
+    "policy_lcb_k": 0.5,        # borne basse: post - k * post_se > 0, en plus de post >= policy_thr (0 = desactive)
     "policy_min_n": 30,         # obs minimales d'un segment (table globale)
     "probe_mult": 0.25,         # multiplicateur de mise des probes
     "policy_tau": 1.0,          # ecart-type (%) du vrai CLV entre segments
@@ -240,9 +240,14 @@ def decide(table, r, settings=None):
 
     def _passes_thr(seg):
         post = seg["post"]
-        if lcb_k > 0:
-            return (post - lcb_k * (seg.get("post_se") or 0.0)) >= s["policy_thr"]
-        return post >= s["policy_thr"]
+        if post < s["policy_thr"]:
+            return False
+        # Le LCB verifie que le CLV attendu reste positif malgre l'incertitude ;
+        # l'exiger au-dessus du seuil (seuil + k*SE) masquait tous les segments
+        # a petit edge (ex: basket Mystake post 0.31%, SE 0.42 -> plus aucune alerte).
+        if lcb_k > 0 and (post - lcb_k * (seg.get("post_se") or 0.0)) <= 0:
+            return False
+        return True
 
     if t and t["n"] >= min_n:
         if _passes_thr(t):

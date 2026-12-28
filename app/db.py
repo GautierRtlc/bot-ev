@@ -26,7 +26,7 @@ DEFAULT_SETTINGS = {
     "quiet": "",        # ex "23-8" : pas d'alertes entre 23h et 8h (heure locale)
     "policy_mode": "explore",  # off | strict | explore : selection par CLV observe (policy.py)
     "policy_thr": "0.3",       # CLV attendu minimal (%) pour une alerte 'live'
-    "policy_lcb_k": "0.5",     # borne basse : post - k * post_se >= policy_thr
+    "policy_lcb_k": "0.5",     # borne basse : post - k * post_se > 0 (en plus de post >= policy_thr)
     "policy_min_n": "30",      # obs minimales d'un segment pour se prononcer
     "probe_mult": "0.25",      # multiplicateur de mise des probes (books jamais evalues)
     "probe_min_stake": "0.5",  # plancher de mise probe (EUR, <= plancher live 1.0)
