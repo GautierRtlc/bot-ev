@@ -1613,7 +1613,7 @@ async def cmd_bet(update: Update, context):
         f"(reglement via /pending)", parse_mode="HTML")
 
 
-FB_STAKES = (4, 10, 15, 20)
+FB_STAKES = (5, 10, 15, 20)
 
 
 def _fb_menu_text():
