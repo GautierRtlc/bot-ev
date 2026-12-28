@@ -326,7 +326,9 @@ class TestHockeySettlement(unittest.TestCase):
         self.assertEqual(len(evs), 1)
         self.assertEqual((evs[0]["score_home"], evs[0]["score_away"]), (3, 4))
         self.assertEqual((evs[0]["reg_home"], evs[0]["reg_away"]), (3, 3))
-        with mock.patch.object(settle, "_fetch_espn_scores", return_value=evs):
+        with mock.patch.object(settle, "_fetch_livescore_scores", return_value=[]), \
+             mock.patch.object(settle, "_fetch_flashscore_scores", return_value=[]), \
+             mock.patch.object(settle, "_fetch_espn_scores", return_value=evs):
             res = settle.find_match_result("hockey", "Columbus Blue Jackets",
                                            "Edmonton Oilers", "2026-12-27T23:00:00Z")
         self.assertEqual(res, (3, 3, False))
@@ -334,7 +336,9 @@ class TestHockeySettlement(unittest.TestCase):
         self.assertEqual(scanner.settle_choice("2", (3, 3)), "lost")
         # pas de detail par tiers -> pari laisse ouvert (jamais de faux reglement)
         ev_bad = [dict(evs[0], reg_home=None, reg_away=None)]
-        with mock.patch.object(settle, "_fetch_espn_scores", return_value=ev_bad):
+        with mock.patch.object(settle, "_fetch_livescore_scores", return_value=[]), \
+             mock.patch.object(settle, "_fetch_flashscore_scores", return_value=[]), \
+             mock.patch.object(settle, "_fetch_espn_scores", return_value=ev_bad):
             self.assertIsNone(settle.find_match_result(
                 "hockey", "Columbus Blue Jackets", "Edmonton Oilers",
                 "2026-12-27T23:00:00Z"))

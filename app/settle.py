@@ -33,6 +33,374 @@ _score_cache = {}
 _score_cache_ts = {}
 CACHE_TTL = 300   # 5 min
 
+# ---- sources alternatives : LiveScore (API publique) + Flashscore (flux public) ----
+# LiveScore : couverture large foot/basket/hockey + tennis, 1 requete par jour.
+LS_SPORTS = {"foot": "soccer", "basket": "basketball", "hockey": "hockey", "tennis": "tennis"}
+LS_URL = "https://prod-public-api.livescore.com/v1/api/app/date/{sport}/{day}/0?locale=en&MD=1"
+_ls_cache = {}
+_ls_cache_ts = {}
+
+# Flashscore : tres large couverture (ligues exotiques, ITF...) mais historique 7 j.
+FS_SPORTS = {"foot": 1, "basket": 3, "hockey": 4, "tennis": 2}
+FS_URL = "https://local-global.flashscore.ninja/2/x/feed/f_{sport}_{off}_3_fr_1"
+FS_HEADERS = {
+    "x-fsign": "SW9D1eZo",
+    "Accept": "*/*",
+    "Referer": "https://www.flashscore.fr/",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
+}
+REQ_HEADERS = {"User-Agent": FS_HEADERS["User-Agent"]}
+_fs_cache = {}
+_fs_cache_ts = {}
+FS_MAX_DAYS = 7
+
+
+def _to_int(v):
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
+
+
+def _esd_to_iso(v):
+    """'20261227230000' -> '2026-12-27T23:00:00Z'."""
+    s = str(v or "")
+    if len(s) < 14:
+        return ""
+    try:
+        return (datetime.strptime(s[:14], "%Y%m%d%H%M%S")
+                .replace(tzinfo=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    except ValueError:
+        return ""
+
+
+def _ts_to_iso(v):
+    try:
+        return datetime.fromtimestamp(int(v), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError, OSError):
+        return ""
+
+
+def _iso_ts(iso):
+    try:
+        return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+    except (ValueError, AttributeError):
+        return None
+
+
+def _name_list(team):
+    if not isinstance(team, list):
+        return ""
+    return " / ".join(t.get("Nm") for t in team if isinstance(t, dict) and t.get("Nm"))
+
+
+def _parse_livescore_payload(sport, data):
+    """Normalise la reponse LiveScore. Les champs de score sont cohesifs avec
+    les autres sources : score_home/score_away = score final, reg_home/reg_away
+    = score temps reglementaire (foot 90 min / hockey 60 min)."""
+    out = []
+    for stage in (data or {}).get("Stages", []) or []:
+        for e in stage.get("Events", []) or []:
+            home = _name_list(e.get("T1"))
+            away = _name_list(e.get("T2"))
+            if not home or not away:
+                continue
+            date_iso = _esd_to_iso(e.get("Esd"))
+            st = str(e.get("Eps") or "")
+            if sport == "tennis":
+                sets_h = _to_int(e.get("Tr1"))
+                sets_a = _to_int(e.get("Tr2"))
+                gh, ga = [], []
+                for k in range(1, 6):
+                    vh = _to_int(e.get(f"Tr1S{k}"))
+                    va = _to_int(e.get(f"Tr2S{k}"))
+                    if vh is None and va is None:
+                        continue
+                    gh.append(vh)
+                    ga.append(va)
+                completed = st == "FT"
+                cancelled = st in ("Postp.", "Canc.")
+                has_lines = (
+                    completed and sets_h is not None and sets_a is not None
+                    and len(gh) == len(ga) and all(x is not None for x in gh + ga)
+                    and len(gh) == sets_h + sets_a and sets_h != sets_a
+                    and max(sets_h, sets_a) in (2, 3))
+                score_h = score_a = None
+                if completed and sets_h is not None and sets_a is not None and sets_h != sets_a:
+                    score_h, score_a = (1, 0) if sets_h > sets_a else (0, 1)
+                out.append({
+                    "home": home, "away": away,
+                    "nhome": scanner.norm_tennis(home), "naway": scanner.norm_tennis(away),
+                    "fhome": scanner.norm(home), "faway": scanner.norm(away),
+                    "date": date_iso, "score_home": score_h, "score_away": score_a,
+                    "games_home": sum(gh) if has_lines else None,
+                    "games_away": sum(ga) if has_lines else None,
+                    "sets_home": sets_h, "sets_away": sets_a,
+                    "has_lines": has_lines, "completed": completed,
+                    "cancelled": cancelled,
+                })
+                continue
+            final_h = _to_int(e.get("Tr1"))
+            final_a = _to_int(e.get("Tr2"))
+            or_h = _to_int(e.get("Tr1OR"))
+            or_a = _to_int(e.get("Tr2OR"))
+            reg_h = reg_a = None
+            if sport == "hockey":
+                if or_h is not None and or_a is not None:
+                    reg_h, reg_a = or_h, or_a
+                elif st == "FT":
+                    reg_h, reg_a = final_h, final_a
+                else:
+                    ph = [_to_int(e.get(f"Tr1Pe{i}")) for i in (1, 2, 3)]
+                    pa = [_to_int(e.get(f"Tr2Pe{i}")) for i in (1, 2, 3)]
+                    if all(v is not None for v in ph + pa):
+                        reg_h, reg_a = sum(ph), sum(pa)
+            elif sport == "foot":
+                if st == "FT":
+                    reg_h, reg_a = final_h, final_a
+                elif st in ("AET", "AP"):
+                    reg_h, reg_a = or_h, or_a
+            elif or_h is not None and or_a is not None:
+                # basket : score fin de temps regullementaire (info, OT inclus dans le final)
+                reg_h, reg_a = or_h, or_a
+            if sport == "foot":
+                completed = st in ("FT", "AET", "AP")
+            elif sport == "basket":
+                completed = st in ("FT", "OT")
+            else:
+                completed = st in ("FT", "OT", "AP")
+            out.append({
+                "home": home, "away": away,
+                "nhome": scanner.norm(home), "naway": scanner.norm(away),
+                "score_home": final_h, "score_away": final_a,
+                "reg_home": reg_h, "reg_away": reg_a,
+                "completed": completed, "cancelled": st in ("Postp.", "Canc."),
+                "extra_time": st in ("AET", "AP", "OT"),
+                "date": date_iso,
+            })
+    return out
+
+
+def _fetch_livescore_scores(sport, date_str):
+    if sport not in LS_SPORTS:
+        return []
+    key = (sport, date_str)
+    now = time.time()
+    if key in _ls_cache and now - _ls_cache_ts.get(key, 0) < CACHE_TTL:
+        return _ls_cache[key]
+    url = LS_URL.format(sport=LS_SPORTS[sport], day=date_str)
+    try:
+        r = requests.get(url, headers=REQ_HEADERS, timeout=12)
+    except Exception:
+        log.debug("livescore %s %s failed", sport, date_str)
+        return []
+    if r.status_code != 200:
+        return []
+    try:
+        data = r.json()
+    except ValueError:
+        return []
+    evs = _parse_livescore_payload(sport, data)
+    _ls_cache[key] = evs
+    _ls_cache_ts[key] = now
+    return evs
+
+
+def _parse_flashscore_feed(sport, text):
+    """Decode le flux Flashscore (champs separes par les caracteres
+    speciaux du protocole). Statuts : AC=3 termine, 10 prolongation,
+    11 tabs (hockey/foot) ; 4 reporte, 5 annule. Pour le foot/hockey,
+    AT/AU portent le score temps reglementaire."""
+    out = []
+    if not text or len(text.strip()) <= 1:
+        return out
+    for seg in text.split("~"):
+        if not seg.startswith("AA"):
+            continue
+        d = {}
+        for kv in seg.split("\u00ac"):
+            if "\u00f7" in kv:
+                k, v = kv.split("\u00f7", 1)
+                d[k] = v
+        home, away = d.get("AE"), d.get("AF")
+        if not home or not away:
+            continue
+        ab = str(d.get("AB") or "")
+        ac = str(d.get("AC") or "")
+        date_iso = _ts_to_iso(d.get("AD"))
+        if sport == "tennis":
+            cancelled = ab == "3" and ac in ("4", "5", "9")
+            completed = ab == "3" and ac == "3"
+            sets_h, sets_a = _to_int(d.get("AG")), _to_int(d.get("AH"))
+            gh, ga = [], []
+            for j in range(5):
+                hk = "B" + chr(ord("A") + 2 * j)
+                ak = "B" + chr(ord("A") + 2 * j + 1)
+                vh, va = _to_int(d.get(hk)), _to_int(d.get(ak))
+                if vh is None and va is None:
+                    continue
+                gh.append(vh)
+                ga.append(va)
+            has_lines = (
+                completed and sets_h is not None and sets_a is not None
+                and len(gh) == len(ga) and all(x is not None for x in gh + ga)
+                and len(gh) == sets_h + sets_a and sets_h != sets_a
+                and max(sets_h, sets_a) in (2, 3))
+            score_h = score_a = None
+            if completed and sets_h is not None and sets_a is not None and sets_h != sets_a:
+                score_h, score_a = (1, 0) if sets_h > sets_a else (0, 1)
+            out.append({
+                "home": home, "away": away,
+                "nhome": scanner.norm_tennis(home), "naway": scanner.norm_tennis(away),
+                "fhome": scanner.norm(home), "faway": scanner.norm(away),
+                "date": date_iso, "score_home": score_h, "score_away": score_a,
+                "games_home": sum(gh) if has_lines else None,
+                "games_away": sum(ga) if has_lines else None,
+                "sets_home": sets_h, "sets_away": sets_a,
+                "has_lines": has_lines, "completed": completed,
+                "cancelled": cancelled,
+            })
+            continue
+        final_h, final_a = _to_int(d.get("AG")), _to_int(d.get("AH"))
+        at_h, at_a = _to_int(d.get("AT")), _to_int(d.get("AU"))
+        cancelled = ab == "3" and ac in ("4", "5")
+        if sport == "foot":
+            completed = ab == "3" and ac in ("3", "10", "11")
+        elif sport == "basket":
+            completed = ab == "3" and ac in ("3", "10")
+        else:
+            completed = ab == "3" and ac in ("3", "10", "11")
+        reg_h = reg_a = None
+        if sport in ("foot", "hockey"):
+            if at_h is not None and at_a is not None:
+                reg_h, reg_a = at_h, at_a
+            elif ac == "3":
+                reg_h, reg_a = final_h, final_a
+        out.append({
+            "home": home, "away": away,
+            "nhome": scanner.norm(home), "naway": scanner.norm(away),
+            "score_home": final_h, "score_away": final_a,
+            "reg_home": reg_h, "reg_away": reg_a,
+            "completed": completed, "cancelled": cancelled,
+            "extra_time": ac in ("10", "11"),
+            "date": date_iso,
+        })
+    return out
+
+
+def _fetch_flashscore_scores(sport, date_str):
+    if sport not in FS_SPORTS:
+        return []
+    try:
+        day = datetime.strptime(date_str, "%Y%m%d").date()
+    except ValueError:
+        return []
+    off = (day - datetime.now(timezone.utc).date()).days
+    if off < -FS_MAX_DAYS or off > 0:
+        return []
+    key = (sport, date_str)
+    now = time.time()
+    if key in _fs_cache and now - _fs_cache_ts.get(key, 0) < CACHE_TTL:
+        return _fs_cache[key]
+    url = FS_URL.format(sport=FS_SPORTS[sport], off=off)
+    try:
+        r = requests.get(url, headers=FS_HEADERS, timeout=12)
+    except Exception:
+        log.debug("flashscore %s %s failed", sport, date_str)
+        return []
+    if r.status_code != 200:
+        return []
+    evs = _parse_flashscore_feed(sport, r.text or "")
+    _fs_cache[key] = evs
+    _fs_cache_ts[key] = now
+    return evs
+
+
+def _best_team_event(events, team_dom, team_ext, nd, ne, start_dt):
+    tier_d, tier_e = scanner.squad_tier(team_dom), scanner.squad_tier(team_ext)
+    best, best_sc = None, 0
+    for g in events:
+        if (scanner.squad_tier(g["home"]) != tier_d
+                or scanner.squad_tier(g["away"]) != tier_e):
+            continue
+        g_ts = _iso_ts(g.get("date"))
+        if g_ts and abs(g_ts - start_dt.timestamp()) > 36 * 3600:
+            continue
+        sc = (scanner.similarity(nd, g["nhome"])
+              + scanner.similarity(ne, g["naway"])) / 2
+        if sc >= 82 and sc > best_sc:
+            best, best_sc = g, sc
+    return best
+
+
+def _find_team_source_result(sport, fetch_fn, team_dom, team_ext, start_dt, date_strs):
+    nd, ne = scanner.norm(team_dom), scanner.norm(team_ext)
+    events = []
+    for ds in date_strs:
+        events += fetch_fn(sport, ds)
+    best = _best_team_event(events, team_dom, team_ext, nd, ne, start_dt)
+    if best is None:
+        return None
+    if best.get("cancelled"):
+        return 0, 0, True
+    if not best.get("completed"):
+        return None
+    if sport == "hockey":
+        if best.get("reg_home") is None or best.get("reg_away") is None:
+            log.info("reglement hockey ignore (pas de score temps reglementaire) : %s vs %s",
+                     best["home"], best["away"])
+            return None
+        return best["reg_home"], best["reg_away"], False
+    if sport == "foot" and best.get("extra_time"):
+        if best.get("reg_home") is None or best.get("reg_away") is None:
+            log.info("reglement foot ignore (pas de score 90 min) : %s vs %s",
+                     best["home"], best["away"])
+            return None
+        return best["reg_home"], best["reg_away"], False
+    if best.get("score_home") is None or best.get("score_away") is None:
+        return None
+    return best["score_home"], best["score_away"], False
+
+
+def _find_tennis_source_result(fetch_fn, team_dom, team_ext, start_dt, date_strs, tennis_line):
+    nd_t, ne_t = scanner.norm_tennis(team_dom), scanner.norm_tennis(team_ext)
+    nd, ne = scanner.norm(team_dom), scanner.norm(team_ext)
+    events = []
+    for ds in date_strs:
+        events += fetch_fn("tennis", ds)
+    best, best_sc, rev = None, 0, False
+    for g in events:
+        s_dir = (max(scanner.similarity(nd_t, g["nhome"]), scanner.similarity(nd, g["fhome"]))
+                 + max(scanner.similarity(ne_t, g["naway"]), scanner.similarity(ne, g["faway"])))
+        s_inv = (max(scanner.similarity(nd_t, g["naway"]), scanner.similarity(nd, g["faway"]))
+                 + max(scanner.similarity(ne_t, g["nhome"]), scanner.similarity(ne, g["fhome"])))
+        if max(s_dir, s_inv) / 2 < 82:
+            continue
+        g_ts = _iso_ts(g.get("date"))
+        if g_ts and abs(g_ts - start_dt.timestamp()) > 36 * 3600:
+            continue
+        if max(s_dir, s_inv) > best_sc:
+            best, best_sc, rev = g, max(s_dir, s_inv), s_inv > s_dir
+    if best is None:
+        return None
+    if best.get("cancelled"):
+        return 0, 0, True
+    if not best.get("completed"):
+        return None
+    if tennis_line is not None:
+        if not best.get("has_lines"):
+            return None
+        if tennis_line >= 15:
+            sh, sa = best["games_home"], best["games_away"]
+        else:
+            sh, sa = best["sets_home"], best["sets_away"]
+        return (sa, sh, False) if rev else (sh, sa, False)
+    if best.get("score_home") is None or best.get("score_away") is None:
+        return None
+    if rev:
+        return best["score_away"], best["score_home"], False
+    return best["score_home"], best["score_away"], False
+
 
 def _parse_tennis_tournament(data):
     """Scoreboard ESPN tennis : 'events' = TOURNOIS, les matchs sont dans
@@ -224,6 +592,25 @@ def find_match_result(sport, team_dom, team_ext, start_iso, tennis_line=None):
     nd = scanner.norm(team_dom)
     ne = scanner.norm(team_ext)
 
+    # sources alternatives (couverture bien plus large, 1 requete par jour) :
+    # tennis -> Flashscore puis LiveScore ; foot/basket/hockey -> LiveScore puis
+    # Flashscore ; ESPN reste en dernier recours (foot-us, tennis, filet).
+    if sport == "tennis":
+        res = _find_tennis_source_result(_fetch_flashscore_scores, team_dom, team_ext,
+                                         dt, date_strs, tennis_line)
+        if res is not None:
+            return res
+        res = _find_tennis_source_result(_fetch_livescore_scores, team_dom, team_ext,
+                                         dt, date_strs, tennis_line)
+        if res is not None:
+            return res
+    elif sport in ("foot", "basket", "hockey"):
+        for fetch_fn in (_fetch_livescore_scores, _fetch_flashscore_scores):
+            res = _find_team_source_result(sport, fetch_fn, team_dom, team_ext,
+                                           dt, date_strs)
+            if res is not None:
+                return res
+
     # tennis : nom de famille (norm_tennis) OU nom complet, dans les deux ordres
     # (pas de home/away fiable entre le book et ESPN) + coherence horaire +-36h
     # (le scoreboard renvoie tout le tournoi, pas seulement la journee demandee)
@@ -253,9 +640,10 @@ def find_match_result(sport, team_dom, team_ext, start_iso, tennis_line=None):
                         sh, sa = g["games_home"], g["games_away"]
                     else:
                         sh, sa = g["sets_home"], g["sets_away"]
-                    return ((sa, sh) if s_inverse > s_direct else (sh, sa)), False
-                return ((g["score_away"], g["score_home"]) if s_inverse > s_direct
-                        else (g["score_home"], g["score_away"])), False
+                    return (sa, sh, False) if s_inverse > s_direct else (sh, sa, False)
+                if s_inverse > s_direct:
+                    return g["score_away"], g["score_home"], False
+                return g["score_home"], g["score_away"], False
         return None
 
     # echelon (senior / jeunes / reserve / feminin) du pari : un homonyme d'un

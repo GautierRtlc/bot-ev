@@ -111,7 +111,9 @@ def _game(home, away, status_name="STATUS_FINAL", date="2026-11-20T20:00Z", sh=2
 
 class TestSettleMatching(unittest.TestCase):
     def run_find(self, games, dom="Barcelona", ext="Real Madrid"):
-        with mock.patch.object(settle, "_fetch_espn_scores", return_value=games):
+        with mock.patch.object(settle, "_fetch_livescore_scores", return_value=[]), \
+             mock.patch.object(settle, "_fetch_flashscore_scores", return_value=[]), \
+             mock.patch.object(settle, "_fetch_espn_scores", return_value=games):
             return settle.find_match_result("foot", dom, ext, "2026-11-20T20:00:00Z")
 
     def test_ok(self):
