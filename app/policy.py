@@ -32,6 +32,7 @@ DEFAULTS = {
     "bs_prior_min_n": 40,       # obs minimales (book, sport) pour servir de prior
     "steam_min_move": 0.5,      # mouvement Pinnacle minimal (%) requis (0 = desactive)
     "steam_max_move": 15.0,     # au-dela : pic d'ouverture instable -> shadow (0 = off)
+    "explore_books": "",        # books envoyes en probe/exploration meme sans steam ni CLV positif
     "steam_min_n": 15,          # obs minimales d'un segment en regime steam
     "smarkets_veto_ev": -2.0,   # veto si Smarkets liquide donne EV < seuil (-100 = off)
     "smarkets_max_spread": 0.04, # spread max Smarkets pour juger le carnet liquide
@@ -167,10 +168,16 @@ def decide(table, r, settings=None):
     bs_bad = bs_n >= PROBE_BS_MIN_N and bs_mean <= 0.0
     bs_good = bs_n >= PROBE_BS_MIN_N and bs_mean > 0.0
     book_positive = (bs.get("mean") or 0.0) > 0.0
+    # Books explicitement autorises en exploration (ex. Mystake, demande
+    # utilisateur du 29/12 pour collecter de la data) : toutes leurs alertes
+    # sortent en probe a mise reduite, meme sans steam ou sur segment negatif.
+    explored = {x.strip() for x in str(s.get("explore_books") or "").split(",") if x.strip()}
+    force_explore_book = mode == "explore" and k[0] in explored
     # En explore, un book inconnu OU un couple book/sport positif (sur un book
     # globalement positif) peut partir en probe a mise reduite, meme sans steam.
-    probe_eligible = (mode == "explore" and not bs_bad
-                      and (not book_known or (bs_good and book_positive)))
+    probe_eligible = (mode == "explore" and
+                      (force_explore_book or
+                       (not bs_bad and (not book_known or (bs_good and book_positive)))))
 
     t_glob = table.get("seg", {}).get(k)
 
@@ -275,6 +282,8 @@ def decide(table, r, settings=None):
             if force_probe:
                 return "probe", info
             return "live", info
+        if force_explore_book:
+            return "probe", info
         info["reason"] = "clv_neg"
         return "shadow", info
     if mode == "explore" and probe_eligible:

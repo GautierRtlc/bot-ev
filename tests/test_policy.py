@@ -135,6 +135,31 @@ class TestDecide(unittest.TestCase):
         self.assertEqual(policy.decide(tb, dict(established, pin_move=1.5), self.st)[0],
                          "live")
 
+    def test_explore_books_send_probes_even_when_segment_negative(self):
+        # Mystake en exploration : sort en probe a mise reduite meme sans steam
+        # ou sur un segment deja negatif ; les garde-fous restent actifs.
+        tb = policy.build_table(
+            rows("Mystake", "basket", "1", 0, 400, -4.0, seed=1)
+            + rows("Winamax", "foot", "1", 0, 400, -4.0, seed=2))
+        st = {"explore_books": "Mystake"}
+        mys = {"book": "Mystake", "sport": "basket", "choice": "1", "alt_line": 0}
+        dec, _ = policy.decide(tb, dict(mys, pin_move=0.0), st)
+        self.assertEqual(dec, "probe")
+        dec, _ = policy.decide(tb, dict(mys, pin_move=2.0), st)
+        self.assertEqual(dec, "probe")
+        d_sp, i_sp = policy.decide(tb, dict(mys, pin_move=20.0), st)
+        self.assertEqual(d_sp, "shadow")
+        self.assertEqual(i_sp["reason"], "steam_spike")
+        d_v, i_v = policy.decide(tb, dict(mys, pin_move=2.0, odd=2.0, smarkets_p=0.48,
+                                          smarkets_spread=0.02, smarkets_ev=-4.0), st)
+        self.assertEqual(d_v, "shadow")
+        self.assertEqual(i_v["reason"], "smarkets_veto")
+        # Un autre book (non liste) garde le comportement strict.
+        win = {"book": "Winamax", "sport": "foot", "choice": "1", "alt_line": 0,
+               "pin_move": 2.0}
+        self.assertEqual(policy.decide(tb, win, st)[0], "shadow")
+        self.assertEqual(policy.decide(tb, win, {"explore_books": ""})[0], "shadow")
+
     def test_smarkets_veto_and_consensus(self):
         r_good = [dict(x, pin_move=1.5) for x in rows("Mystake", "foot", "ou2.5over", 1, 30, +3.0, seed=7)]
         tb = policy.build_table(r_good)

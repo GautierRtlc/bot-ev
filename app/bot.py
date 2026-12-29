@@ -90,7 +90,8 @@ SETTABLE = {"min_ev", "bankroll", "hours", "interval_min", "sports", "max_odds",
             "quiet", "max_ev", "ou_enabled", "min_liquidity",
             "max_daily_pct", "dd_stop_pct", "policy_mode", "policy_thr", "policy_lcb_k",
             "policy_min_n", "probe_mult", "probe_min_stake", "probe_books", "probe_min_ev",
-            "multi_book", "steam_min_move", "steam_max_move", "smarkets_veto_ev"}
+            "explore_books", "multi_book", "steam_min_move", "steam_max_move",
+            "smarkets_veto_ev"}
 
 
 def esc(s):
@@ -735,8 +736,10 @@ async def send_live_alert(r):
                      info.get("n"), r.get("pin_move"), r.get("match", "?"))
             return
         if dec == "probe":
-            note = ("\n🧪 <i>Probe : segment/book sans historique, mise réduite "
-                    f"(n={info.get('n', 0)})</i>")
+            post = info.get("post")
+            post_txt = f", CLV attendu {post:+.1f}%" if post is not None else ""
+            note = ("\n🧪 <i>Probe : exploration à mise réduite "
+                    f"(n={info.get('n', 0)}{post_txt})</i>")
         elif info.get("post") is not None:
             reg = " [steam]" if info.get("regime") == "steam" else ""
             note = (f"\n📊 <i>Segment {'/'.join(map(str, info['key']))}{reg} : CLV attendu "
@@ -1473,6 +1476,8 @@ async def cmd_settings(update: Update, context):
         f"   <code>/set policy_lcb_k 0.5</code>  <i>(exige post ≥ seuil et post - k*SE &gt; 0 ; 0 = off)</i>\n\n"
         f"🧪 <b>Plancher probe</b> : {float(s.get('probe_min_stake', 0.5)):.2f} €\n"
         f"   <code>/set probe_min_stake 0.5</code>  <i>(mise min des probes, ≤ 1.0 €)</i>\n\n"
+        f"🔎 <b>Books en exploration</b> : {esc(s.get('explore_books') or 'aucun')}\n"
+        f"   <code>/set explore_books Mystake</code>  <i>(probes sans steam ni CLV positif ; liste vide = off)</i>\n\n"
         f"🌙 <b>Mode nuit (quiet)</b> : {quiet_txt}\n"
         f"   <code>/set quiet 23:00-07:00</code>  <i>(plage horaire sans alertes, ex: 23-8 ou 23:00-07:00)</i>\n"
         f"   <code>/set quiet 0</code>  <i>(désactiver le mode nuit)</i>\n\n"

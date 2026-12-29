@@ -40,6 +40,9 @@ DEFAULT_SETTINGS = {
     # Concentre sur Unibet : seul book ANJ dont les probes ont un CLV positif.
     "probe_books": "Unibet",
     "probe_min_ev": "0.5",
+    # [explore] books dont toutes les alertes sortent en probe (mise reduite)
+    # meme sans steam ni CLV positif : data/exploration (defaut Mystake).
+    "explore_books": "Mystake",
     # [multi-book] 1 = une alerte ANJ SEPAREE meme si Mystake a la meilleure cote sur la meme
     # selection (la mise est partagee entre les deux alertes) ; 0 = ancien comportement
     # (un seul book par pari).
