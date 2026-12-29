@@ -95,6 +95,46 @@ class TestDecide(unittest.TestCase):
                                             "choice": "ah-0.5home", "alt_line": 1,
                                             "pin_move": 0.0})[0], "shadow")
 
+    def test_unknown_book_probe_without_steam(self):
+        # Book inconnu (ANJ) : sans mouvement Pinnacle, on part quand meme en
+        # probe a mise reduite pour mesurer le CLV (le probe n'est plus tue par
+        # le filtre steam), mais un pic de mouvement reste bloque.
+        r = {"book": "Betclic", "sport": "foot", "choice": "1", "alt_line": 0,
+             "pin_move": 0.0}
+        self.assertEqual(policy.decide(self.tb, r, self.st)[0], "probe")
+        r_spike = dict(r, pin_move=20.0)
+        d, info = policy.decide(self.tb, r_spike, self.st)
+        self.assertEqual(d, "shadow")
+        self.assertEqual(info["reason"], "steam_spike")
+
+    def test_probe_blocked_on_negative_book_sport(self):
+        tb = policy.build_table(
+            rows("Mystake", "basket", "1", 0, 400, -3.0, seed=1)
+            + rows("Betclic", "basket", "1", 0, 20, -5.0, seed=2))
+        r = {"book": "Betclic", "sport": "basket", "choice": "1", "alt_line": 0,
+             "pin_move": 0.0}
+        d, info = policy.decide(tb, r, self.st)
+        self.assertEqual(d, "shadow")
+        self.assertEqual(info["reason"], "no_steam")
+        # Avec steam, un segment non etabli sur un couple book/sport negatif
+        # ne declenche pas de probe non plus.
+        d2, _ = policy.decide(tb, dict(r, pin_move=1.5), self.st)
+        self.assertEqual(d2, "shadow")
+
+    def test_known_positive_book_probes_without_steam_but_live_needs_steam(self):
+        # Book evalue (>=100 obs) et couple book/sport positif : les probes
+        # continuent sans steam (mise reduite), mais un segment etabli positif
+        # ne passe en live qu'avec confirmation steam.
+        tb = policy.build_table(rows("Unibet", "hockey", "ah0.5away", 1, 120, +4.0, seed=8))
+        new_seg = {"book": "Unibet", "sport": "hockey", "choice": "ou4.5under",
+                   "alt_line": 0, "pin_move": 0.0}
+        self.assertEqual(policy.decide(tb, new_seg, self.st)[0], "probe")
+        established = {"book": "Unibet", "sport": "hockey", "choice": "ah0.5away",
+                       "alt_line": 1, "pin_move": 0.0}
+        self.assertEqual(policy.decide(tb, established, self.st)[0], "probe")
+        self.assertEqual(policy.decide(tb, dict(established, pin_move=1.5), self.st)[0],
+                         "live")
+
     def test_smarkets_veto_and_consensus(self):
         r_good = [dict(x, pin_move=1.5) for x in rows("Mystake", "foot", "ou2.5over", 1, 30, +3.0, seed=7)]
         tb = policy.build_table(r_good)

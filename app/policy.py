@@ -37,6 +37,7 @@ DEFAULTS = {
     "smarkets_max_spread": 0.04, # spread max Smarkets pour juger le carnet liquide
 }
 TTL_S = 3600
+PROBE_BS_MIN_N = 10   # obs minimales (book, sport) pour juger un couple en probe
 
 
 def market_of(choice):
@@ -158,8 +159,33 @@ def decide(table, r, settings=None):
     pm_now = r.get("pin_move_now")
     bs = table.get("book", {}).get(k[0], {"n": 0, "mean": 0.0})
     book_known = bs["n"] >= table.get("prior_min_n", DEFAULTS["prior_min_n"])
+    # Garde-fou des probes : ne pas explorer un couple (book, sport) deja
+    # clairement perdant (au moins 10 observations, CLV moyen <= 0).
+    bs_sport = table.get("book_sport", {}).get((k[0], k[1]))
+    bs_n = (bs_sport or {}).get("n", 0)
+    bs_mean = (bs_sport or {}).get("mean", 0.0)
+    bs_bad = bs_n >= PROBE_BS_MIN_N and bs_mean <= 0.0
+    bs_good = bs_n >= PROBE_BS_MIN_N and bs_mean > 0.0
+    book_positive = (bs.get("mean") or 0.0) > 0.0
+    # En explore, un book inconnu OU un couple book/sport positif (sur un book
+    # globalement positif) peut partir en probe a mise reduite, meme sans steam.
+    probe_eligible = (mode == "explore" and not bs_bad
+                      and (not book_known or (bs_good and book_positive)))
 
     t_glob = table.get("seg", {}).get(k)
+
+    lcb_k = float(s.get("policy_lcb_k", 0.0) or 0.0)
+
+    def _passes_thr(seg):
+        post = seg["post"]
+        if post < s["policy_thr"]:
+            return False
+        # Le LCB verifie que le CLV attendu reste positif malgre l'incertitude ;
+        # l'exiger au-dessus du seuil (seuil + k*SE) masquait tous les segments
+        # a petit edge (ex: basket Mystake post 0.31%, SE 0.42 -> plus aucune alerte).
+        if lcb_k > 0 and (post - lcb_k * (seg.get("post_se") or 0.0)) <= 0:
+            return False
+        return True
 
     def _shadow(reason, **extra):
         d = {
@@ -193,9 +219,17 @@ def decide(table, r, settings=None):
     # Filtre steam : si l'historique Pinnacle montre l'absence de mouvement vers
     # notre selection (pin_move < steam_min), ou une chute immediate au refresh,
     # on passe en shadow pour eviter le Winner's Curse sur cote Pinnacle isolee.
+    # Exception : en explore, un probe (book/segment sans historique, couple
+    # book/sport non negatif) part quand meme a mise reduite SANS steam : sans
+    # ca le filtre steam tuait tous les probes ANJ (Pinnacle souvent immobile
+    # sur 10-20 min, ex. hockey) et la policy n'apprenait jamais leurs CLV.
+    force_probe = False
     if steam_min > 0:
         if pm is not None and float(pm) < steam_min:
-            return _shadow("no_steam", pin_move=float(pm))
+            if probe_eligible:
+                force_probe = True
+            else:
+                return _shadow("no_steam", pin_move=float(pm))
         steam_max = float(s["steam_max_move"])
         if steam_max > 0 and pm is not None and float(pm) > steam_max:
             return _shadow("steam_spike", pin_move=float(pm))
@@ -236,25 +270,14 @@ def decide(table, r, settings=None):
         "book_n": bs["n"],
         "pin_move": float(pm) if pm is not None else None,
     }
-    lcb_k = float(s.get("policy_lcb_k", 0.0) or 0.0)
-
-    def _passes_thr(seg):
-        post = seg["post"]
-        if post < s["policy_thr"]:
-            return False
-        # Le LCB verifie que le CLV attendu reste positif malgre l'incertitude ;
-        # l'exiger au-dessus du seuil (seuil + k*SE) masquait tous les segments
-        # a petit edge (ex: basket Mystake post 0.31%, SE 0.42 -> plus aucune alerte).
-        if lcb_k > 0 and (post - lcb_k * (seg.get("post_se") or 0.0)) <= 0:
-            return False
-        return True
-
     if t and t["n"] >= min_n:
         if _passes_thr(t):
+            if force_probe:
+                return "probe", info
             return "live", info
         info["reason"] = "clv_neg"
         return "shadow", info
-    if mode == "explore" and not book_known:
+    if mode == "explore" and probe_eligible:
         return "probe", info
     if t and _passes_thr(t):
         if mode == "explore":
