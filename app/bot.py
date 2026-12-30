@@ -297,6 +297,28 @@ def remember_alert(key, r):
     if len(PENDING_ALERTS) > 400:
         for old in list(PENDING_ALERTS)[:len(PENDING_ALERTS) - 400]:
             PENDING_ALERTS.pop(old, None)
+    try:
+        db.save_pending_alert(key, r)
+    except Exception:
+        log.exception("sauvegarde alerte en attente")
+
+
+def _get_pending_alert(key):
+    """Retrouve une alerte en memoire, ou en base apres un redemarrage."""
+    r = PENDING_ALERTS.get(key)
+    if r is not None:
+        return r
+    try:
+        r, bet_id = db.get_pending_alert(key)
+    except Exception:
+        log.exception("lecture alerte en attente")
+        return None
+    if r is None:
+        return None
+    if bet_id:
+        r["_bet_id"] = bet_id
+    PENDING_ALERTS[key] = r
+    return r
 
 # Clavier permanent (sous la zone de saisie)
 BTN_PENDING = "📋 Paris ouverts"
@@ -915,7 +937,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if action == "chk":
         key = parts[1]
-        r = PENDING_ALERTS.get(key)
+        r = _get_pending_alert(key)
         if not r:
             await q.message.reply_text(
                 "⚠️ <i>Alerte expirée (bot redémarré), repasser par /scan.</i>",
@@ -960,11 +982,13 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         key = parts[1]
         if key in _TAKING_KEYS:
             return
-        r = PENDING_ALERTS.get(key)
+        r = _get_pending_alert(key)
         if not r:
-            await q.edit_message_text(q.message.text_html + "\n\n⚠️ <i>Expire (bot redemarre), repasser par /scan.</i>",
+            await q.edit_message_text(q.message.text_html + "\n\n⚠️ <i>Alerte introuvable ou expirée (déjà prise), repasser par /scan.</i>",
                                       parse_mode="HTML")
             return
+        if r.get("_bet_id"):
+            return          # clic repete (course avec le premier clic) : deja enregistre
         start_ts = _alert_start_ts(r)
         if start_ts and time.time() >= start_ts:
             await q.edit_message_text(
@@ -1022,7 +1046,11 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
                             parse_mode="HTML", disable_web_page_preview=True)
                     return
             bet_id = db.add_bet(r, r["stake"])
-            PENDING_ALERTS.pop(key, None)
+            r["_bet_id"] = bet_id
+            try:
+                db.mark_pending_taken(key, bet_id)
+            except Exception:
+                log.exception("marquage alerte prise")
             stake_txt = f"{r['stake']:.1f} €".replace(".0 €", " €")
             # pas de boutons de reglement ici : le match n'est pas joue a la prise
             # du pari, ils ne serviraient jamais. Le reglement se fait via /pending,

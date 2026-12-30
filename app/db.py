@@ -79,6 +79,7 @@ def reset_all():
             DROP TABLE IF EXISTS alert_skipped;
             DROP TABLE IF EXISTS fade_log;
             DROP TABLE IF EXISTS probe_log;
+            DROP TABLE IF EXISTS pending_alerts;
         """)
     init()
 
@@ -140,6 +141,14 @@ def init():
             pin_odd REAL, pin_id INTEGER, pin_age_s REAL, pin_limit REAL, alt_line INTEGER,
             tier INTEGER, ckey TEXT UNIQUE, others TEXT, pin_move REAL, pin_move_now REAL,
             p_scan REAL
+        );
+        -- alertes envoyees en attente du clic "J'ai parie" : persistees pour
+        -- qu'un redemarrage du bot ne les rende plus "expirees".
+        CREATE TABLE IF NOT EXISTS pending_alerts (
+            key TEXT PRIMARY KEY,
+            payload TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            bet_id INTEGER
         );
         """)
         for k, v in DEFAULT_SETTINGS.items():
@@ -883,6 +892,43 @@ def log_alert(r, shadow=0):
              r.get("pin_move"), r.get("pin_move_now"), r.get("p_scan"), r.get("margin"),
              r.get("smarkets_p"), r.get("smarkets_spread"), r.get("smarkets_ev"),
              r.get("shadow_reason")))
+
+
+def save_pending_alert(key, r):
+    """Persiste une alerte cliquable (survit au redemarrage du bot)."""
+    try:
+        payload = json.dumps(r, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return
+    with conn() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO pending_alerts(key, payload, created_at, bet_id) "
+            "VALUES (?,?,?,NULL)", (key, payload, int(time.time())))
+        c.execute(
+            "DELETE FROM pending_alerts WHERE key NOT IN ("
+            " SELECT key FROM pending_alerts ORDER BY created_at DESC LIMIT 400)")
+
+
+def get_pending_alert(key):
+    """Retourne (payload, bet_id) pour une cle d'alerte, ou (None, None)."""
+    with conn() as c:
+        row = c.execute(
+            "SELECT payload, bet_id FROM pending_alerts WHERE key=?",
+            (key,)).fetchone()
+    if not row:
+        return None, None
+    try:
+        r = json.loads(row["payload"])
+    except (TypeError, ValueError):
+        r = None
+    return r, row["bet_id"]
+
+
+def mark_pending_taken(key, bet_id):
+    """Marque l'alerte comme deja convertie en pari (clic idempotent)."""
+    with conn() as c:
+        c.execute("UPDATE pending_alerts SET bet_id=? WHERE key=?",
+                  (bet_id, key))
 
 
 def policy_rows():

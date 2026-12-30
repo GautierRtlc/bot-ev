@@ -191,6 +191,21 @@ class TestAuditFixes(unittest.TestCase):
             row = c.execute("SELECT pin_age_s FROM probe_log").fetchone()
         self.assertEqual(row["pin_age_s"], 12.5)
 
+    def test_pending_alert_persists_and_marks_taken(self):
+        r = {"match": "Guangdong vs Liaoning", "choice": "ou182.5over",
+             "book": "Mystake", "sport": "basket", "sel": "Plus de 182.5",
+             "odd": 1.87, "stake": 0.5, "start": "2026-12-31T12:00:00Z",
+             "start_ts": 1798718400.0, "others": {"Winamax": 1.8}}
+        db.save_pending_alert("abc", r)
+        got, bet_id = db.get_pending_alert("abc")
+        self.assertEqual(got["match"], r["match"])
+        self.assertEqual(got["others"], r["others"])
+        self.assertIsNone(bet_id)
+        db.mark_pending_taken("abc", 245)
+        got, bet_id = db.get_pending_alert("abc")
+        self.assertEqual(bet_id, 245)
+        self.assertIsNone(db.get_pending_alert("absent")[0])
+
 
 @unittest.skipIf(bot is None, "python-telegram-bot non installe")
 class TestBotHandlers(unittest.IsolatedAsyncioTestCase):
