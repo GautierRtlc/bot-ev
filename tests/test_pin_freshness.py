@@ -42,6 +42,11 @@ class TestPinAge(unittest.TestCase):
         r = _Resp({"CF-Cache-Status": "HIT", "Age": "12"})
         self.assertAlmostEqual(scanner._pin_age_of(r), 12.0, places=3)
 
+    def test_hit_without_age_is_never_treated_as_fresh(self):
+        r = _Resp({"CF-Cache-Status": "HIT",
+                   "Cache-Control": "public, max-age=904, must-revalidate"})
+        self.assertGreaterEqual(scanner._pin_age_of(r), float(scanner.PIN_TTL_S))
+
 
 class TestPinScanCache(unittest.TestCase):
     def setUp(self):

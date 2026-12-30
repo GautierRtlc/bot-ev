@@ -162,7 +162,14 @@ def _pin_age_of(r):
         age = None
     if age is None or age < 0:
         age = 0.0
-    return origin_age + age
+    total = origin_age + age
+    # Un HIT sans en-tete Age ne peut pas etre date de facon fiable : certaines
+    # reponses gardent un vieux corps tout en annoncant max-age~905. On la
+    # classe comme perimee pour ne jamais la preferer a une photo datee.
+    cf = h.get("CF-Cache-Status") or h.get("cf-cache-status") or ""
+    if str(cf).upper() == "HIT" and h.get("Age") is None:
+        return max(total, float(PIN_TTL_S))
+    return total
 
 
 def _note_pin_age(r):

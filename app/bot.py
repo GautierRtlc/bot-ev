@@ -85,6 +85,12 @@ AUTH = filters.Chat(chat_id=CHAT_ID)
 # detection lit le scan de ligue Pinnacle (cache CDN jusqu'a 15 min), donc
 # re-tenter tout de suite re-detecte et re-annule la meme fausse value.
 ALERT_RETRY_COOLDOWN_S = 600
+# Age maximal de la photo Pinnacle acceptee pour envoyer une alerte : l'API
+# guest sert des instantanes qui peuvent avoir plusieurs minutes et la ligne
+# du site live a souvent deja bouge (faux EV). Au-dela, on annule et on
+# retentera quand l'instantane sera rafraichi.
+PIN_ALERT_MAX_AGE_S = 90.0
+PIN_STALE_RETRY_S = 120
 
 
 SETTABLE = {"min_ev", "bankroll", "hours", "interval_min", "sports", "max_odds", "tier1",
@@ -724,6 +730,13 @@ def _refresh_alert_quote(r):
     r["pin_unverified"] = False
     if q.get("mid"):
         r["pin_id"] = q["mid"]
+    pin_age = r.get("pin_age_s")
+    if pin_age is not None and float(pin_age) > PIN_ALERT_MAX_AGE_S:
+        log.info("alerte annulee, Pinnacle trop ancien (%.0fs > %.0fs) : %s %s",
+                 float(pin_age), PIN_ALERT_MAX_AGE_S,
+                 r.get("match"), r.get("sel") or r.get("choice"))
+        r["_skip"] = "pin_stale"
+        return False
     # seuil de value de l'utilisateur : sous ce seuil, l'alerte n'a plus lieu
     # d'etre (elle a ete produite sur une cote Pinnacle plus ancienne)
     try:
@@ -766,9 +779,14 @@ async def send_live_alert(r):
         # anti-doublon (sinon le match restait muet a vie, meme si la value
         # revenait) et on trace la raison en base pour l'audit.
         if ENGINE:
-            ENGINE.release(r.get("ckey"),
-                           cooldown=(ALERT_RETRY_COOLDOWN_S
-                                     if r.get("_skip") in ("value", "missing") else 0))
+            skip = r.get("_skip")
+            if skip in ("value", "missing"):
+                cooldown = ALERT_RETRY_COOLDOWN_S
+            elif skip == "pin_stale":
+                cooldown = PIN_STALE_RETRY_S
+            else:
+                cooldown = 0
+            ENGINE.release(r.get("ckey"), cooldown=cooldown)
         db.log_skip(r, r.get("_skip") or "cancelled")
         return
     # --- politique de selection par CLV observe (policy.py) ---
