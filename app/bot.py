@@ -640,34 +640,46 @@ def _refresh_alert_quote(r):
                  r.get("match"), r.get("sel") or r.get("choice"))
         r["_skip"] = "pin_missing"
         return False
-    # Verifier la fraicheur de la cote Pinnacle relue (max 30 s)
-    pin_age = q.get("age")
-    if pin_age is not None and pin_age > 30:
-        log.info("alerte annulee, cote Pinnacle trop ancienne (%.0fs > 30s) : %s %s",
-                 pin_age, r.get("match"), r.get("sel") or r.get("choice"))
-        r["_skip"] = "pin_stale"
-        return False
     p_scan = r.get("p_scan") or r.get("p")
     r["p_scan"] = p_scan
-    r["pin_odd"] = q["odd"]
-    r["p"] = q["p"]
-    r["fair"] = 1 / q["p"]
-    r["ev"] = (q["p"] * (r.get("odd") or 0) - 1) * 100
-    r["pin_ts"] = time.time()
-    r["pin_age_s"] = q.get("age")
-    if p_scan:
-        r["pin_move_now"] = round((q["p"] / p_scan - 1) * 100, 3)
-    if r.get("pin_ref_p"):
-        r["pin_move"] = round((q["p"] / r["pin_ref_p"] - 1) * 100, 3)
-    if q.get("margin") is not None:
-        r["margin"] = q["margin"]
-    if q.get("limit") is not None:
-        r["pin_limit"] = q["limit"]
+    # Quelle photo Pinnacle est la PLUS FRAICHE : celle du scan (instantane de
+    # ligue) ou la relecture par match ? L'API guest sert des instantanes caches
+    # ~15 min avec des horaires de rafraichissement independants. Comparer deux
+    # photos sans regarder leur age reel annulait des alertes valides (ou en
+    # validait sur une photo plus vieille que le scan).
+    scan_ts = r.get("pin_snap_ts")
+    scan_age = max(0.0, time.time() - scan_ts) if scan_ts else None
+    q_age = q.get("age")
+    use_match_quote = not (scan_age is not None and q_age is not None
+                           and scan_age + 1.0 < float(q_age))
+    if use_match_quote:
+        r["pin_odd"] = q["odd"]
+        r["p"] = q["p"]
+        r["fair"] = 1 / q["p"]
+        r["ev"] = (q["p"] * (r.get("odd") or 0) - 1) * 100
+        r["pin_ts"] = time.time()
+        r["pin_age_s"] = q_age
+        if p_scan:
+            r["pin_move_now"] = round((q["p"] / p_scan - 1) * 100, 3)
+        if r.get("pin_ref_p"):
+            r["pin_move"] = round((q["p"] / r["pin_ref_p"] - 1) * 100, 3)
+        if q.get("margin") is not None:
+            r["margin"] = q["margin"]
+        if q.get("limit") is not None:
+            r["pin_limit"] = q["limit"]
+        if q.get("url"):
+            r["pin_url"] = q["url"]
+    else:
+        # Le scan est plus frais que la relecture par match : on garde sa proba
+        # et sa cote Pinnacle, on ne recalcule l'EV qu'avec la cote book relue.
+        if r.get("p"):
+            r["fair"] = 1 / r["p"]
+        r["ev"] = ((r.get("p") or 0) * (r.get("odd") or 0) - 1) * 100
+        r["pin_age_s"] = round(scan_age, 1)
+        r["pin_move_now"] = 0.0
     r["pin_unverified"] = False
     if q.get("mid"):
         r["pin_id"] = q["mid"]
-    if q.get("url"):
-        r["pin_url"] = q["url"]
     # seuil de value de l'utilisateur : sous ce seuil, l'alerte n'a plus lieu
     # d'etre (elle a ete produite sur une cote Pinnacle plus ancienne)
     try:

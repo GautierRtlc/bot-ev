@@ -132,28 +132,37 @@ def refresh_pin_key():
 
 def _pin_age_of(r):
     """Age reel (s) des donnees de CETTE reponse.
-    - Si le CDN est alle a l'origine (MISS/EXPIRED/REVALIDATED/DYNAMIC/BYPASS),
-      les donnees sont par definition a jour : age = 0. Un 304 (REVALIDATED)
-      signifie que Pinnacle a confirme que le contenu n'avait pas change.
-    - Sinon (HIT) : en-tete 'Age', a defaut Date - Last-Modified.
-    - En dernier recours : 0 (reponse servie directement).
-    Renvoie toujours un float >= 0 : jamais None, sinon la valeur precedente
-    resterait en place et fausserait la selection de cle de cache."""
+    Pinnacle garde un instantane interne par ressource et renvoie dans
+    Cache-Control un max-age DECROISSANT = TTL restant de cet instantane (ex.
+    max-age=752 => instantane vieux de 905-752=153 s cote origine). Le cache
+    CDN ajoute ensuite son propre Age. Un MISS/DYNAMIC peut donc etre neuf cote
+    CDN tout en servant des cotes vieilles de 10 min : l'ancien code les
+    declarait "age=0" et acceptait n'importe quel instantane perime.
+    Age reel = (PIN_TTL_S - max-age) + Age CDN.
+    Sans max-age exploitable, on retombe sur Age puis Date - Last-Modified.
+    Renvoie toujours un float >= 0."""
     h = r.headers
-    cf = (h.get("CF-Cache-Status") or "").upper()
-    if cf in ("MISS", "EXPIRED", "REVALIDATED", "DYNAMIC", "BYPASS"):
-        return 0.0
+    origin_age = 0.0
+    m = re.search(r"max-age=(\d+)", h.get("Cache-Control") or "")
+    if m:
+        try:
+            ma = float(m.group(1))
+            if 0.0 <= ma <= PIN_TTL_S:
+                origin_age = PIN_TTL_S - ma
+        except (TypeError, ValueError):
+            pass
+    age = None
     try:
         if h.get("Age") is not None:
             age = float(h["Age"])
         elif h.get("Date") and h.get("Last-Modified"):
             age = (parsedate_to_datetime(h["Date"])
                    - parsedate_to_datetime(h["Last-Modified"])).total_seconds()
-        else:
-            age = 0.0
     except (TypeError, ValueError):
+        age = None
+    if age is None or age < 0:
         age = 0.0
-    return age if age > 0 else 0.0
+    return origin_age + age
 
 
 def _note_pin_age(r):
@@ -267,14 +276,73 @@ def _pin_fetch_fresh(kind, ident):
     return data
 
 
+# ---- scan de LIGUE : instantanes mis en cache jusqu'a leur expiration reelle ----
+# L'API guest renvoie un instantane par ressource qui ne change qu'a l'expiration
+# du TTL (~905 s), et son max-age indique le temps restant (voir _pin_age_of).
+# Re-telecharger toutes les 2 min les 9 Mo du foot ne rafraichit donc RIEN :
+# c'est le meme instantane, ou un autre plus vieux, et ca gaspille la bande
+# passante. On garde le dernier instantane en memoire et on ne relit l'API
+# qu'une fois son TTL ecoule (la requete suivante declenche le rafraichissement
+# origine/CDN). L'endpoint /upcoming couvre l'horizon du bot (~36 h) avec un
+# payload 4 a 5x plus leger que /markets/straight ; repli sur /straight si
+# /upcoming ne repond rien (sports sans evenement proche, ex. MMA/CS).
+PIN_SCAN_CACHE = {}        # (kind, ident) -> (donnees, snap_ts estime)
+PIN_SCAN_AGE = {}          # (kind, ident) -> age reel (s) du dernier instantane servi
+PIN_SCAN_MARGIN_S = 5      # marge apres expiration avant de relire l'API
+
+
+def _pin_cached(kind, ident, paths):
+    key = (kind, ident)
+    now = time.time()
+    ent = PIN_SCAN_CACHE.get(key)
+    if ent is not None:
+        age_now = max(0.0, now - ent[1])
+        if age_now < PIN_TTL_S + PIN_SCAN_MARGIN_S:
+            PIN_SCAN_AGE[key] = age_now
+            return ent[0]
+    last_exc = None
+    for path in paths:
+        try:
+            d, a = pin_get(path)
+        except Exception as e:
+            last_exc = e
+            continue
+        if not d:
+            continue
+        snap_ts = time.time() - (a if a is not None else 0.0)
+        PIN_SCAN_CACHE[key] = (d, snap_ts)
+        PIN_SCAN_AGE[key] = max(0.0, time.time() - snap_ts)
+        return d
+    if ent is not None:
+        # echec reseau au refresh : on conserve le dernier instantane connu
+        PIN_SCAN_AGE[key] = max(0.0, time.time() - ent[1])
+        return ent[0]
+    if last_exc is not None:
+        raise last_exc
+    PIN_SCAN_AGE[key] = 0.0
+    return []
+
+
+def _pin_scan_age(kind, ident):
+    """Age reel (s) de l'instantane de LIGUE utilise pour le dernier scan."""
+    return PIN_SCAN_AGE.get((kind, ident))
+
+
 def pin_markets(sid):
-    """Marches de-tailles (moneyline/spread/total) d'un sport, lecture fraiche."""
-    return _pin_fetch_fresh("markets", sid)
+    """Marches d'un sport : instantane /upcoming (horizon ~36 h) si disponible,
+    sinon /markets/straight. Relu seulement quand son TTL origine est ecoule."""
+    q = "?primaryOnly=false&withSpecials=false"
+    return _pin_cached("markets", sid, [
+        f"/sports/{sid}/markets/upcoming/straight{q}",
+        f"/sports/{sid}/markets/straight?withSpecials=false",
+    ])
 
 
 def pin_matchups(sid):
-    """Matchups d'un sport, lecture fraiche."""
-    return _pin_fetch_fresh("matchups", sid)
+    """Matchups d'un sport, instantane mis en cache jusqu'a expiration."""
+    return _pin_cached("matchups", sid, [
+        f"/sports/{sid}/matchups?withSpecials=false",
+    ])
 
 
 def pin_match_markets(mid, attempts=3, want=None, draw=False, period=0):
@@ -431,6 +499,8 @@ def pin_get(path, timeout=20):
         age = _note_pin_age(r)
     except Exception:
         age = 0.0
+    if r.status_code == 204 or not r.content:
+        return [], age
     return r.json(), age
 
 # sport (slug) -> sport Pinnacle (id).
@@ -982,6 +1052,9 @@ def load_pinnacle(sport_ids):
         except Exception as e:
             print(f"  [warn] pinnacle sport {sid}: {e}")
             continue
+        age_markets = _pin_scan_age("markets", sid)
+        snap_age = float(age_markets) if age_markets is not None else 0.0
+        snap_ts = time.time() - snap_age
         games = {m["id"]: m for m in matchups
                  if m.get("type") == "matchup" and not m.get("parent") and m.get("participants")}
         ml = {m["matchupId"]: m for m in markets
@@ -1102,6 +1175,10 @@ def load_pinnacle(sport_ids):
                         "pin_limit": pin_limit,
                         "league": (g.get("league") or {}).get("name", "?"),
                         "margin": margin,
+                        # age reel / horodatage estime de l'instantane Pinnacle
+                        # qui a servi a calculer probs et cotes
+                        "pin_age": snap_age,
+                        "pin_snap_ts": snap_ts,
                         "main_spread": main_spread.get(mid),
                         "main_total": main_total.get(mid),
                         "id": mid, "url": pinnacle_event_url(g, mid)})

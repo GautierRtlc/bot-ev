@@ -82,11 +82,16 @@ class TestProbe(unittest.TestCase):
         self.assertGreaterEqual(r[0]["pin_age_s"], 4.0)
         self.assertLess(r[0]["pin_age_s"], 15.0)
 
-    def test_stale_pin_age_skips_probe(self):
+    def test_stale_pin_age_is_logged_honestly(self):
+        # L'API Pinnacle ne sert que des instantanes caches (souvent vieux de
+        # plusieurs minutes) : la collecte silencieuse garde la ligne mais trace
+        # l'age reel au lieu de la jeter.
         e = _eng()
         e.pin_loaded_at = time.time() - 45.0
         e._probe_anj("basket", "Winamax", _ev(2.02, 1.9), _pin(), "k", S, 2.0, 12, True)
-        self.assertEqual(self.rows(), [])
+        r = self.rows()
+        self.assertEqual(len(r), 1)
+        self.assertGreaterEqual(r[0]["pin_age_s"], 44.0)
 
     def test_migration_adds_pin_age_s_to_probe_log(self):
         tmp = tempfile.mkdtemp()
