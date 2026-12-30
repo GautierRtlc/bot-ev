@@ -14,6 +14,7 @@ Le bankroll est "vivant" : chaque reglement l'ajuste, le Kelly suit.
 
 import asyncio
 import faulthandler
+import hashlib
 import html
 import logging
 import logging.handlers
@@ -540,11 +541,32 @@ def in_quiet_hours():
     return h >= start_h or h < end_h   # plage qui traverse minuit (23-8)
 
 
+def _alert_done(fut, r):
+    """Toute exception non geree dans send_live_alert doit etre VISIBLE et ne
+    jamais laisser la cle de dedup bloquee (vecu 26-30/12 : un NameError sur
+    hashlib faisait echouer en silence chaque alerte live/probe, sans log ni
+    ligne en base, et le match restait marque comme alerte a vie)."""
+    try:
+        exc = fut.exception()
+    except Exception:
+        exc = None
+    if exc is None:
+        return
+    log.error("envoi alerte en echec : %s %s", r.get("match", "?"),
+              r.get("sel") or r.get("choice") or "?", exc_info=exc)
+    if r.get("_sent"):
+        return
+    if ENGINE is not None:
+        ENGINE.release(r.get("ckey"))
+    db.log_skip(r, "send_error")
+
+
 def on_live_value(r):
     """Callback du moteur (thread polling) -> planifie l'alerte sur la loop asyncio."""
     if db.get_setting("paused") == "1" or in_quiet_hours():
         return
-    asyncio.run_coroutine_threadsafe(send_live_alert(r), MAIN_LOOP)
+    fut = asyncio.run_coroutine_threadsafe(send_live_alert(r), MAIN_LOOP)
+    fut.add_done_callback(lambda f: _alert_done(f, r))
 
 
 def on_system_msg(text):
@@ -788,6 +810,7 @@ async def send_live_alert(r):
             reply_markup=alert_keyboard(key, url=r.get("url"),
                                         book=esc(r.get("book", "?")),
                                         pin_url=r.get("pin_url")))
+        r["_sent"] = True
         db.log_alert(r)   # journal pour le suivi CLV (defensif aussi, #10)
         log.info("alerte: %s %s EV %.1f%% chez %s",
                  r.get("match", "?"), r.get("sel") or r.get("choice") or "?",
@@ -977,7 +1000,6 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
                             ENGINE.best_alternative, r.get("sport", "foot"),
                             dom, ext, r.get("start_ts"), r.get("choice"))
                     if alt:
-                        import hashlib
                         alt_key = hashlib.md5(
                             f"{alt['match']}:{alt['choice']}:{alt['book']}"
                             .encode("utf-8")).hexdigest()[:16]
