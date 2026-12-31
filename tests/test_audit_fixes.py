@@ -186,7 +186,7 @@ class TestAuditFixes(unittest.TestCase):
         self.assertEqual(policy.DEFAULTS["policy_lcb_k"], 0.5)
         self.assertEqual(db.DEFAULT_SETTINGS["policy_lcb_k"], "0.5")
         self.assertEqual(db.DEFAULT_SETTINGS["probe_min_stake"], "0.5")
-        self.assertEqual(db.DEFAULT_SETTINGS["steam_max_move"], "15.0")
+        self.assertEqual(db.DEFAULT_SETTINGS["steam_max_move"], "25.0")
 
     def test_log_probe_persists_pin_age_s(self):
         ok = db.log_probe({"choice": "1", "sport": "foot", "match": "A vs B",

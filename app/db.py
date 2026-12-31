@@ -31,18 +31,18 @@ DEFAULT_SETTINGS = {
     "probe_mult": "0.25",      # multiplicateur de mise des probes (books jamais evalues)
     "probe_min_stake": "0.5",  # plancher de mise probe (EUR, <= plancher live 1.0)
     "steam_min_move": "0.5",   # mouvement Pinnacle minimal (%) requis quand historique dispo (0 = off)
-    "steam_max_move": "15.0",  # plafond de saut Pinnacle (%) : au-dela = marche instable (0 = off)
+    "steam_max_move": "25.0",  # plafond de saut Pinnacle (%) : au-dela = marche instable (0 = off)
     "smarkets_veto_ev": "-2.0",  # veto si Smarkets liquide (<4% spread) donne EV < seuil ; -100 = off
     "max_daily_pct": "10",  # exposition max (% bankroll) engagee sur 24 h ; 0 = illimite
     "dd_stop_pct": "25",    # drawdown (% depuis le pic) au-dela duquel plus aucune alerte ; 0 = off
     # [probe-anj] collecte silencieuse : candidats des books ANJ entre probe_min_ev et min_ev,
     # journalises dans probe_log (jamais envoyes) pour mesurer leur CLV. 0 = desactive.
     # Concentre sur Unibet : seul book ANJ dont les probes ont un CLV positif.
-    "probe_books": "Unibet",
+    "probe_books": "Winamax,PMU,Betclic,Unibet",
     "probe_min_ev": "0.5",
     # [explore] books dont toutes les alertes sortent en probe (mise reduite)
-    # meme sans steam ni CLV positif : data/exploration (defaut Mystake).
-    "explore_books": "Mystake",
+    # meme sans steam ni CLV positif : vide = seuls les segments positifs/probes normaux.
+    "explore_books": "",
     # [multi-book] 1 = une alerte ANJ SEPAREE meme si Mystake a la meilleure cote sur la meme
     # selection (la mise est partagee entre les deux alertes) ; 0 = ancien comportement
     # (un seul book par pari).
