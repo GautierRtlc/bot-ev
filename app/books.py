@@ -898,6 +898,20 @@ def _unibet_start_ts(seg):
         return None
 
 
+def _unibet_full_match_period(period):
+    """Vrai uniquement pour une periode de match complet (pas mi-temps,
+    quart-temps, tiers-temps ni set). Unibet range ces lignes dans la meme
+    page avec des descriptions identiques : les melanger faussait les cotes
+    (ex. handicap -0,5 du 3e tiers-temps alerte comme handicap du match)."""
+    import unicodedata
+    p = (period or "").strip().lower()
+    p = "".join(ch for ch in unicodedata.normalize("NFKD", p)
+                if not unicodedata.combining(ch))
+    p = " ".join(p.split())
+    return p in ("", "match", "90 mins", "90 minutes", "temps reglementaire",
+                 "prolongations incluses")
+
+
 def _unibet_parse_match_markets(html_text):
     """Extrait O/U, AH 2-voies et parsedStart depuis le JSON serverApp-state d'une page match Unibet."""
     import html as _html
@@ -923,12 +937,9 @@ def _unibet_parse_match_markets(html_text):
         except ValueError:
             pass
     ou_lines, ah_lines = {}, {}
-    ok_periods = {"", "90 mins", "match", "temps reglementaire", "prolongations incluses"}
-    bad_kw = ("mi-temps", "quart", "set", "1st half", "2nd half", "quarter", "equipe")
     for g in ev0.get("groupedMarkets") or []:
         for mk in g.get("markets") or []:
-            period = (mk.get("period") or "").strip().lower()
-            if period and period not in ok_periods and any(b in period for b in bad_kw):
+            if not _unibet_full_match_period(mk.get("period")):
                 continue
             raw_desc = mk.get("description") or ""
             desc = raw_desc.strip().lower()

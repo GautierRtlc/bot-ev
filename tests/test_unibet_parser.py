@@ -33,6 +33,43 @@ class TestUnibetJsonParser(unittest.TestCase):
         self.assertEqual(ah, {-0.5: {"home": 2.10, "away": 1.55}})
         self.assertIsNotNone(ts)
 
+    def test_period_markets_do_not_override_full_match_lines(self):
+        import json
+        state = {"EventsDetail": {"events": [{
+            "parsedStart": "2026-12-30T16:30:00.000Z",
+            "groupedMarkets": [{"markets": [
+                {"description": "Plus / Moins 5.5 But(s)", "period": "Temps Réglementaire",
+                 "outcomes": [
+                     {"description": "Plus 5,5", "price": "1,70", "hidden": False, "suspended": False},
+                     {"description": "Moins 5,5", "price": "1,70", "hidden": False, "suspended": False}]},
+                {"description": "Face à Face Handicap Buts [-0,5]", "period": "Temps Réglementaire",
+                 "outcomes": [
+                     {"description": "SaiPa [-0,5]", "price": "1,70", "hidden": False, "suspended": False},
+                     {"description": "Lukko [+0,5]", "price": "1,70", "hidden": False, "suspended": False}]},
+                # 3e tiers-temps : memes descriptions, cotes differentes -> ne doit
+                # jamais ecraser la ligne match complet.
+                {"description": "Plus / Moins 5.5 But(s)", "period": "3ème Tiers-Temps",
+                 "outcomes": [
+                     {"description": "Plus 5,5", "price": "1,40", "hidden": False, "suspended": False},
+                     {"description": "Moins 5,5", "price": "2,20", "hidden": False, "suspended": False}]},
+                {"description": "Face à Face Handicap Buts [-0,5]", "period": "3ème Tiers-Temps",
+                 "outcomes": [
+                     {"description": "SaiPa [-0,5]", "price": "2,00", "hidden": False, "suspended": False},
+                     {"description": "Lukko [+0,5]", "price": "1,50", "hidden": False, "suspended": False}]},
+                # Prolongations incluses = match complet (basket / foot-us)
+                {"description": "Plus / Moins 215.5 Points", "period": "Prolongations incluses",
+                 "outcomes": [
+                     {"description": "Plus 215,5", "price": "1,90", "hidden": False, "suspended": False},
+                     {"description": "Moins 215,5", "price": "1,80", "hidden": False, "suspended": False}]},
+            ]}]
+        }]}}
+        html_doc = f'<script id="serverApp-state">{json.dumps(state)}</script>'
+        ou, ah, ts = books._unibet_parse_match_markets(html_doc)
+        self.assertEqual(ou, {5.5: {"over": 1.70, "under": 1.70},
+                              215.5: {"over": 1.90, "under": 1.80}})
+        self.assertEqual(ah, {-0.5: {"home": 1.70, "away": 1.70}})
+        self.assertIsNotNone(ts)
+
     def test_unibet_parse_page_no_bleed_and_rejects_handicap(self):
         html_doc = (
             '<a href="/paris-basketball/france/d1-france-h/100/paris-vs-saint-quentin">'
