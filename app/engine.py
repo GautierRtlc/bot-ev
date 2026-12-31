@@ -853,9 +853,10 @@ class Engine:
 
         # ---- handicaps asiatiques (demi-lignes, ligne EXACTE chez Pinnacle) ----
         # Winamax + Mystake (AH disponibles sur les pages match Winamax depuis l'enrichissement).
+        # Respecte SPORTS[slug]["ah"] (False en tennis : Pinnacle melange sets/jeux vs books).
         book_ah = e["markets"].get("ah") or {}
         pin_ah = pin.get("ah") or {}
-        if book_ah and pin_ah:
+        if scanner.SPORTS.get(slug, {}).get("ah", True) and book_ah and pin_ah:
             for hcap, sides in book_ah.items():
                 pl = pin_ah.get(hcap)
                 if not pl:

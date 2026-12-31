@@ -34,6 +34,12 @@ class TestAuditFixes(unittest.TestCase):
         db.DB_PATH = self._orig_db
         self._tmp.cleanup()
 
+    def test_tennis_ah_is_ignored_in_find_candidates(self):
+        eng = engine.Engine(on_value=lambda _x: None, get_settings=lambda: {})
+        e = {"home": "A", "away": "B", "markets": {"ah": {1.5: {"home": 1.94, "away": 1.94}}}}
+        pin = {"probs": {}, "pin_odds": {}, "ah": {1.5: {"p_home": 0.61, "p_away": 0.39, "odd_home": 1.60}}}
+        self.assertEqual(eng._find_candidates("tennis", "Winamax", e, pin, 1.0, 300.0, 12.0, "m1"), [])
+
     def test_freebet_refuses_mystake(self):
         eng = engine.Engine(on_value=lambda _x: None, get_settings=lambda: {})
         eng._last_snaps = {
