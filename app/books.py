@@ -130,12 +130,18 @@ def _extract_preloaded(text):
     return None
 
 
-def _wina_parse_match_markets(state):
+def _wina_parse_match_markets(state, sport_slug=None):
     """Extrait les marches OU (Over/Under) et AH (Handicap Asiatique) depuis le
     PRELOADED_STATE d'une page match Winamax.
     Retourne (ou_lines, ah_lines) :
       ou_lines : {2.5: {"over": 1.64, "under": 1.82}, ...}  demi-lignes seulement
       ah_lines : {-1.5: {"home": 1.90, "away": 1.60}, ...}  demi-lignes seulement
+
+    En hockey, Pinnacle est compare en period 6 (temps reglementaire) : les
+    marches Winamax "Nombre de buts" et "Ecart de buts" incluent les
+    prolongations/tirs au but. Les accepter comparait deux marches differents
+    et fabriquait une fausse value systematique sur les "Moins de 4.5". On ne
+    garde donc que les marches explicitement temps reglementaire.
     """
     bets = state.get("bets", {})
     outcomes = state.get("outcomes", {})
@@ -148,6 +154,11 @@ def _wina_parse_match_markets(state):
         tmpl = b.get("template")
         bname = scanner.norm(b.get("betTypeName") or "")
         sval = b.get("specialBetValue") or ""
+        if sport_slug == "hockey":
+            help_txt = scanner.norm(b.get("betTypeHelp") or "")
+            if ("hors prolongation" not in help_txt
+                    and "temps reglementaire" not in help_txt):
+                continue
         # ---- Over/Under (match complet uniquement, jamais mi-temps/QT/equipe) ----
         if tmpl == "OverUnder" and bname in wina_ou_types and sval.startswith("total="):
             try:
@@ -193,7 +204,7 @@ def _wina_parse_match_markets(state):
     return ou_lines, ah_lines
 
 
-def _wina_enrich_match(mid, force=False):
+def _wina_enrich_match(mid, force=False, sport_slug=None):
     """Charge la page match Winamax (ou lit le cache) et retourne (ou_lines, ah_lines).
     Priorite au cache court (60 s) sauf si force=True (relecture avant alerte)."""
     now = time.time()
@@ -211,7 +222,7 @@ def _wina_enrich_match(mid, force=False):
         state = _extract_preloaded(r.text)
         if not state:
             return {}, {}
-        ou, ah = _wina_parse_match_markets(state)
+        ou, ah = _wina_parse_match_markets(state, sport_slug)
         _wina_match_cache[mid] = {"ts": now, "ou": ou, "ah": ah}
         return ou, ah
     except Exception:
@@ -270,11 +281,17 @@ def read_winamax(sport_slug, force=False):
             continue
         mid_i = int(mid)
         start = m.get("matchStart")
-        cached_m = _wina_match_cache.get(mid_i)
-        fresh_m = (cached_m and now_ts - cached_m["ts"]
-                   < _enrich_ttl(start, now_ts, WINA_MATCH_TTL))
-        ou = cached_m["ou"] if fresh_m else None
-        ah = cached_m["ah"] if fresh_m else None
+        if sport_slug == "hockey":
+            # Winamax hockey : O/U et AH incluent prolongations/tirs au but,
+            # incomparables avec Pinnacle period 6 (temps reglementaire).
+            # Aucune page match a charger, on garde seulement le 1N2.
+            ou, ah = {}, {}
+        else:
+            cached_m = _wina_match_cache.get(mid_i)
+            fresh_m = (cached_m and now_ts - cached_m["ts"]
+                       < _enrich_ttl(start, now_ts, WINA_MATCH_TTL))
+            ou = cached_m["ou"] if fresh_m else None
+            ah = cached_m["ah"] if fresh_m else None
         snap[mid_i] = {
             "home": dom, "away": ext,
             "nhome": scanner.norm(dom), "naway": scanner.norm(ext),
@@ -1436,7 +1453,8 @@ def confirm_book(book, sport_slug, team_dom, team_ext, start_ts, choice, force=F
         if book == "Winamax" and "/match/" in url:
             try:
                 mid = int(url.rsplit("/", 1)[-1])
-                ou, ah = _wina_enrich_match(mid, force=True)
+                ou, ah = _wina_enrich_match(mid, force=True,
+                                            sport_slug=sport_slug)
                 best["markets"]["ou"] = ou
                 best["markets"]["ah"] = ah
             except (ValueError, Exception):

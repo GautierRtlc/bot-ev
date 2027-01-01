@@ -3,7 +3,9 @@ lecteurs ANJ, alias et reglement sur le temps reglementaire."""
 import os
 import sys
 import tempfile
+import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
@@ -114,24 +116,41 @@ class TestHockeyPinnaclePeriod(unittest.TestCase):
 
 
 class TestHockeyReaders(unittest.TestCase):
-    def test_winamax_hockey_enabled_and_parses_totals_handicap(self):
+    def test_winamax_hockey_rejects_ot_inclusive_totals_and_handicap(self):
         self.assertEqual(books.WINA_SPORT_IDS.get("hockey"), 4)
+        ot_incl = " (prolongations et tirs au but éventuels inclus)."
         state = {
             "bets": {
+                # Nombre de buts Winamax hockey : prolongations incluses -> rejete
                 "1": {"template": "OverUnder", "betTypeName": "Nombre de buts",
-                      "specialBetValue": "total=5.5", "outcomes": [1, 2]},
+                      "betTypeHelp": "Pariez sur le nombre de buts dans le match" + ot_incl,
+                      "specialBetValue": "total=4.5", "outcomes": [1, 2]},
+                # marche explicitement temps reglementaire -> accepte
+                "11": {"template": "OverUnder", "betTypeName": "Nombre de buts",
+                       "betTypeHelp": "Hors prolongations et tirs au but éventuels",
+                       "specialBetValue": "total=5.5", "outcomes": [11, 12]},
                 # total d'une equipe : doit etre ignore
                 "2": {"template": "OverUnder", "betTypeName": "Nombre de buts de K-Espoo",
+                      "betTypeHelp": "Hors prolongations et tirs au but éventuels",
                       "specialBetValue": "total=2.5", "outcomes": [3, 4]},
                 # total d'un tiers-temps : doit etre ignore
                 "3": {"template": "OverUnder", "betTypeName": "1er tiers-temps - Nombre de buts",
-                      "specialBetValue": "periodnr=1|total=1.5", "outcomes": [5, 6]},
-                "4": {"template": "asian_handicap", "betTypeName": "Écart de buts (handicap)",
+                      "betTypeHelp": "", "specialBetValue": "periodnr=1|total=1.5",
+                      "outcomes": [5, 6]},
+                # Ecart de buts Winamax hockey : prolongations incluses -> rejete
+                "4": {"template": "asian_handicap", "betTypeName": "Écart de buts",
+                      "betTypeHelp": "Pariez sur l'écart de buts entre les deux équipes"
+                                     " à la fin du match" + ot_incl,
                       "specialBetValue": "hcp=-1.5", "outcomes": [7, 8]},
+                # handicap temps reglementaire -> accepte
+                "14": {"template": "asian_handicap", "betTypeName": "Écart de buts",
+                       "betTypeHelp": "Hors prolongations et tirs au but éventuels",
+                       "specialBetValue": "hcp=-2.5", "outcomes": [17, 18]},
                 # handicap d'un tiers-temps : doit etre ignore
                 "5": {"template": "asian_handicap",
                       "betTypeName": "1er tiers-temps - Écart de buts (handicap)",
-                      "specialBetValue": "periodnr=1|hcp=0.5", "outcomes": [9, 10]},
+                      "betTypeHelp": "", "specialBetValue": "periodnr=1|hcp=0.5",
+                      "outcomes": [9, 10]},
             },
             "outcomes": {
                 "1": {"code": "over"}, "2": {"code": "under"},
@@ -139,14 +158,53 @@ class TestHockeyReaders(unittest.TestCase):
                 "5": {"code": "over"}, "6": {"code": "under"},
                 "7": {"code": "yes"}, "8": {"code": "no"},
                 "9": {"code": "yes"}, "10": {"code": "no"},
+                "11": {"code": "over"}, "12": {"code": "under"},
+                "17": {"code": "yes"}, "18": {"code": "no"},
             },
-            "odds": {"1": "2.05", "2": "1.50", "3": "1.80", "4": "1.90",
-                     "5": "1.70", "6": "2.00", "7": "3.00", "8": "1.26",
-                     "9": "1.90", "10": "1.80"},
+            "odds": {"1": "1.38", "2": "2.40", "3": "1.80", "4": "1.90",
+                     "5": "1.70", "6": "2.00", "7": "2.65", "8": "1.32",
+                     "9": "1.90", "10": "1.80", "11": "2.05", "12": "1.50",
+                     "17": "3.00", "18": "1.26"},
         }
-        ou, ah = books._wina_parse_match_markets(state)
+        ou, ah = books._wina_parse_match_markets(state, "hockey")
         self.assertEqual(ou, {5.5: {"over": 2.05, "under": 1.50}})
-        self.assertEqual(ah, {-1.5: {"home": 3.00, "away": 1.26}})
+        self.assertEqual(ah, {-2.5: {"home": 3.00, "away": 1.26}})
+        # les autres sports ne sont pas filtres par ce garde-fou hockey
+        ou_f, ah_f = books._wina_parse_match_markets(state, "foot")
+        self.assertIn(4.5, ou_f)
+        self.assertIn(5.5, ou_f)
+        self.assertIn(-1.5, ah_f)
+        self.assertIn(-2.5, ah_f)
+
+    def test_winamax_hockey_skips_match_page_enrichment(self):
+        now = time.time()
+        state = {
+            "matches": {"42": {"title": "Dom - Ext", "mainBetId": 420,
+                               "matchStart": now + 7200}},
+            "bets": {"420": {"outcomes": [1, 2, 3]}},
+            "odds": {"1": "2.0", "2": "3.5", "3": "4.0"},
+        }
+        fetched = []
+
+        def fake_enrich(mid, force=False, *a, **k):
+            fetched.append(mid)
+            return {}, {}
+
+        fake_cr = SimpleNamespace(
+            get=lambda *a, **k: SimpleNamespace(status_code=200, text="x"))
+        try:
+            with mock.patch.object(books, "cr", fake_cr), \
+                    mock.patch.object(books, "_extract_preloaded", return_value=state), \
+                    mock.patch.object(books, "_wina_enrich_match", side_effect=fake_enrich):
+                snap = books.read_winamax("hockey", force=True)
+            self.assertEqual(fetched, [])
+            self.assertEqual(snap[42]["markets"]["main"],
+                             {"1": 2.0, "0": 3.5, "2": 4.0})
+            self.assertNotIn("ou", snap[42]["markets"])
+            self.assertNotIn("ah", snap[42]["markets"])
+        finally:
+            books._wina_cache.pop("hockey", None)
+            books._wina_match_cache.pop(42, None)
 
     def test_pmu_hockey_three_way_totals_handicap(self):
         payload = {"events": [{
